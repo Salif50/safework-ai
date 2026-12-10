@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  python-tests-and-lint:
+    name: Python (Ruff + Pytest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install --extra-index-url https://download.pytorch.org/whl/cpu \
+            fastapi uvicorn python-multipart sqlalchemy pydantic reportlab \
+            pillow pyyaml opencv-python-headless numpy requests pytest ruff
+
+      - name: Lint with Ruff
+        run: ruff check ai backend tests scripts
+
+      - name: Run unit & API integration tests
+        run: python -m pytest -v
+
+  frontend-typecheck-and-build:
+    name: Frontend (TypeScript + Vite)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm --prefix frontend ci
+
+      - name: Type-check and build production bundle
+        run: npm --prefix frontend run build

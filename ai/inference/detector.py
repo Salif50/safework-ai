@@ -1,6 +1,6 @@
-"""Shared local YOLO26 inference and annotation."""
+"""Shared local YOLO26 inference, GDPR face anonymization, and annotation."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Lock
 from time import perf_counter
@@ -9,9 +9,13 @@ from ai.rules.compliance import (
     Assessment,
     Box,
     Compliance,
+    DangerZone,
     Detection,
+    HazardAlert,
     assess,
+    detect_hazards,
     normalize,
+    parse_zones,
 )
 from ai.rules.temporal_filter import TemporalFilter, Transition
 from ai.training.runtime import configure, select_device
@@ -24,6 +28,7 @@ class FrameResult:
     events: list[Transition]
     latency_ms: float
     device: str
+    hazards: list[HazardAlert] = field(default_factory=list)
 
 
 COLORS = {
@@ -77,12 +82,19 @@ class Detector:
         tracker=None,
         timestamp: float = 0,
         image_size: int | None = None,
+        class_thresholds: dict[str, float] | None = None,
+        zones: list[dict] | tuple[DangerZone, ...] | None = None,
+        forklift_alerts: bool = True,
+        forklift_proximity_ratio: float = 0.35,
     ) -> FrameResult:
         started = perf_counter()
+        min_conf = min(
+            [0.15, float(threshold), *(float(v) for v in (class_thresholds or {}).values())]
+        )
         options = {
             "device": self.device,
             "imgsz": image_size or self.image_size,
-            "conf": min(0.15, threshold),
+            "conf": max(0.05, min_conf),
             "verbose": False,
         }
         with self.lock:
@@ -108,12 +120,40 @@ class Detector:
                     )
                 )
             ]
-        people = assess(detections, required, threshold)
+        frame_size = (
+            (int(frame.shape[1]), int(frame.shape[0]))
+            if hasattr(frame, "shape") and len(frame.shape) >= 2
+            else None
+        )
+        parsed_zones = parse_zones(zones)
+        people = assess(
+            detections,
+            required,
+            threshold,
+            class_thresholds=class_thresholds,
+            zones=parsed_zones,
+            frame_size=frame_size,
+        )
         events = []
         if tracker is not None:
             people, events = tracker.temporal.update(timestamp, people)
+        hazards = detect_hazards(
+            detections,
+            people,
+            frame_size=frame_size,
+            zones=parsed_zones,
+            forklift_alerts=forklift_alerts,
+            forklift_proximity_ratio=forklift_proximity_ratio,
+            threshold=threshold,
+            class_thresholds=class_thresholds,
+        )
         return FrameResult(
-            detections, people, events, (perf_counter() - started) * 1000, self.device
+            detections,
+            people,
+            events,
+            (perf_counter() - started) * 1000,
+            self.device,
+            hazards=hazards,
         )
 
     def tracked(self, confirmation: float = 3):
@@ -156,16 +196,86 @@ class Tracker:
         return result, ids
 
 
+def anonymize_faces(canvas, detections: list[Detection], confidence: float = 0.5) -> None:
+    """Apply local GDPR Gaussian blur over the upper head/face band of detected persons."""
+    import cv2
+
+    height, width = canvas.shape[:2]
+    for det in detections:
+        if normalize(det.label) != "person" or det.confidence < confidence:
+            continue
+        bw = det.box.width
+        bh = det.box.height
+        if bw < 8 or bh < 12:
+            continue
+        x1 = max(0, int(det.box.x1 + bw * 0.16))
+        x2 = min(width, int(det.box.x1 + bw * 0.84))
+        y1 = max(0, int(det.box.y1))
+        y2 = min(height, int(det.box.y1 + bh * 0.30))
+        if x2 - x1 < 4 or y2 - y1 < 4:
+            continue
+        roi = canvas[y1:y2, x1:x2]
+        k = max(15, int(min(x2 - x1, y2 - y1) * 0.45) | 1)
+        if k % 2 == 0:
+            k += 1
+        canvas[y1:y2, x1:x2] = cv2.GaussianBlur(roi, (k, k), 0)
+
+
+def _draw_zones(canvas, zones: tuple[DangerZone, ...]) -> None:
+    import cv2
+    import numpy as np
+
+    if not zones:
+        return
+    height, width = canvas.shape[:2]
+    overlay = canvas.copy()
+    for zone in zones:
+        pts = np.array(
+            [[int(x * width), int(y * height)] for x, y in zone.polygon],
+            dtype=np.int32,
+        )
+        color = (45, 55, 225) if zone.alert_on_entry else (20, 155, 235)
+        cv2.fillPoly(overlay, [pts], color)
+        cv2.polylines(canvas, [pts], isClosed=True, color=color, thickness=2)
+        cx, cy = int(pts[:, 0].mean()), int(pts[:, 1].min())
+        tag = f"{zone.name}{' [INTERDIT]' if zone.alert_on_entry else ''}"
+        (tw, th), baseline = cv2.getTextSize(tag, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
+        top = max(th + 8, cy)
+        cv2.rectangle(canvas, (cx - tw // 2 - 4, top - th - 6), (cx + tw // 2 + 4, top + baseline), color, -1)
+        cv2.putText(
+            canvas,
+            tag,
+            (cx - tw // 2, top - 3),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.5,
+            (255, 255, 255),
+            1,
+            cv2.LINE_AA,
+        )
+    cv2.addWeighted(overlay, 0.18, canvas, 0.82, 0, canvas)
+
+
 def annotate(
     frame,
     result: FrameResult,
     confidence: float = 0.5,
     options: dict[str, bool] | None = None,
+    *,
+    zones: list[dict] | tuple[DangerZone, ...] | None = None,
+    blur_faces: bool = False,
 ):
     import cv2
 
     display = options or {}
     canvas = frame.copy()
+
+    if blur_faces or display.get("blur_faces", False):
+        anonymize_faces(canvas, result.detections, confidence=confidence)
+
+    parsed_zones = parse_zones(zones)
+    if parsed_zones:
+        _draw_zones(canvas, parsed_zones)
+
     people = {person.person: person for person in result.people}
     for detection in result.detections:
         if detection.confidence < confidence:
@@ -217,4 +327,22 @@ def annotate(
                 1,
                 cv2.LINE_AA,
             )
+
+    if result.hazards:
+        banner = " | ".join(
+            f"ALERTE: {h.kind.upper()}" + (f" ({h.zone})" if h.zone else "")
+            for h in result.hazards[:3]
+        )
+        cv2.rectangle(canvas, (0, 0), (canvas.shape[1], 32), (35, 35, 215), -1)
+        cv2.putText(
+            canvas,
+            banner[:110],
+            (10, 22),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.6,
+            (255, 255, 255),
+            2,
+            cv2.LINE_AA,
+        )
+
     return canvas

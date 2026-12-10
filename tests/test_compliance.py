@@ -7,9 +7,11 @@ do not substitute for field validation on real construction footage.
 from ai.rules.compliance import (
     Box,
     Compliance,
+    DangerZone,
     Detection,
     EquipmentState,
     assess,
+    detect_hazards,
     normalize,
 )
 from ai.rules.temporal_filter import TemporalFilter
@@ -202,4 +204,85 @@ def test_brief_single_frame_flicker_does_not_reset_pending_violation():
     assessments, opened = temporal.update(2.0, absent)
     assert assessments[0].state == Compliance.NON_COMPLIANT
     assert len(opened) == 1
+
+
+def test_per_class_threshold_supports_sensitive_classes():
+    low_no_goggles = Detection("no_goggle", Box(35, 16, 62, 34), 0.35)
+    # Under global 0.50 threshold it is UNCERTAIN
+    default_res = assess(
+        [PERSON, HELMET, VEST, low_no_goggles],
+        required=("helmet", "vest", "goggles"),
+        threshold=0.5,
+    )[0]
+    assert default_res.equipment["goggles"].state == EquipmentState.UNCERTAIN
+
+    # With class-specific threshold 0.30 for no_goggles it becomes ABSENT
+    tuned_res = assess(
+        [PERSON, HELMET, VEST, low_no_goggles],
+        required=("helmet", "vest", "goggles"),
+        threshold=0.5,
+        class_thresholds={"no_goggles": 0.30},
+    )[0]
+    assert tuned_res.equipment["goggles"].state == EquipmentState.ABSENT
+    assert tuned_res.state == Compliance.NON_COMPLIANT
+
+
+def test_danger_zone_extra_ppe_and_intrusion_and_forklift_proximity():
+    zone = DangerZone(
+        name="Zone Grue",
+        polygon=((0.0, 0.0), (0.5, 0.0), (0.5, 1.0), (0.0, 1.0)),
+        required=("goggles",),
+        alert_on_entry=True,
+    )
+    forklift_near = Detection("forklift", Box(95, 40, 210, 190), 0.92)
+    forklift_far = Detection("forklift", Box(700, 40, 820, 190), 0.92)
+
+    people = assess(
+        [PERSON, HELMET, VEST, forklift_near],
+        required=("helmet", "vest"),
+        threshold=0.5,
+        zones=(zone,),
+        frame_size=(1000, 500),
+    )
+    assert "goggles" in people[0].equipment
+
+    hazards_near = detect_hazards(
+        [PERSON, HELMET, VEST, forklift_near],
+        people,
+        frame_size=(1000, 500),
+        zones=(zone,),
+        forklift_alerts=True,
+        forklift_proximity_ratio=0.35,
+    )
+    kinds = {h.kind for h in hazards_near}
+    assert "forklift_proximity" in kinds
+    assert "zone_intrusion" in kinds
+
+    hazards_far = detect_hazards(
+        [PERSON, HELMET, VEST, forklift_far],
+        people,
+        frame_size=(1000, 500),
+        zones=(),
+        forklift_alerts=True,
+        forklift_proximity_ratio=0.35,
+    )
+    assert hazards_far == []
+
+
+def test_gdpr_anonymize_faces_blurs_head_region_only():
+    import numpy as np
+
+    from ai.inference.detector import anonymize_faces
+
+    frame = np.zeros((300, 300, 3), dtype=np.uint8)
+    # High-frequency checkerboard inside head & torso
+    frame[::2, ::2] = 255
+    before_head_var = float(frame[15:55, 30:70].var())
+    before_bg_copy = frame[220:280, 220:280].copy()
+
+    anonymize_faces(frame, [PERSON], confidence=0.5)
+    after_head_var = float(frame[15:55, 30:70].var())
+    assert after_head_var < before_head_var * 0.25
+    assert np.array_equal(frame[220:280, 220:280], before_bg_copy)
+
 

@@ -66,7 +66,15 @@ export function IncidentsPage({ t }: { t: Translate }) {
   });
 
   const statuses = ["OPEN", "ACKNOWLEDGED", "RESOLVED", "FALSE_POSITIVE"];
-  const equipments = ["helmet", "vest", "gloves", "boots", "goggles"];
+  const equipments = [
+    "helmet",
+    "vest",
+    "gloves",
+    "boots",
+    "goggles",
+    "forklift_proximity",
+    "zone_intrusion",
+  ];
   const items = list.data?.data ?? [];
   const total = list.data?.total ?? 0;
 

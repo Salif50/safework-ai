@@ -2,6 +2,7 @@
 
 **Intelligent Vision for Safer Workplaces.**
 
+[![CI](https://github.com/Salif50/safework-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/Salif50/safework-ai/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-059669.svg)](LICENSE)
 [![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB.svg)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/Backend-FastAPI-009688.svg)](https://fastapi.tiangolo.com/)

@@ -1,5 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, Gauge, Play, Square, Terminal } from "lucide-react";
+import {
+  CheckCircle2,
+  Database,
+  Download,
+  Gauge,
+  Play,
+  Square,
+  Terminal,
+} from "lucide-react";
 import { useState, type FormEvent } from "react";
 import {
   api,
@@ -10,6 +18,7 @@ import {
 } from "../api";
 import { Message, StatusBadge } from "../components/Common";
 import type {
+  ActiveLearningSummary,
   BenchmarkResult,
   Experiment,
   ModelOption,
@@ -32,6 +41,33 @@ export function ModelLabPage({
   const [epochs, setEpochs] = useState(5);
   const [imgsz, setImgsz] = useState<320 | 480 | 640 | 800>(640);
   const [batch, setBatch] = useState(8);
+  const [alStatuses, setAlStatuses] = useState<string[]>([
+    "FALSE_POSITIVE",
+    "RESOLVED",
+    "ACKNOWLEDGED",
+  ]);
+
+  const activeLearning = useQuery({
+    queryKey: ["active-learning"],
+    queryFn: () => request<ActiveLearningSummary>("/active-learning/summary"),
+    refetchInterval: 8000,
+  });
+
+  const exportActiveLearning = useMutation({
+    mutationFn: () =>
+      request<{ export_id: string; samples: number }>(
+        "/active-learning/export",
+        json("POST", { statuses: alStatuses }),
+      ),
+    onSuccess: (res) => {
+      void cache.invalidateQueries({ queryKey: ["active-learning"] });
+      pushToast({
+        severity: "INFO",
+        title: t("Dataset Active Learning exporté", "Active Learning dataset exported"),
+        detail: `${res.export_id} · ${res.samples} ${t("échantillons", "samples")}`,
+      });
+    },
+  });
 
   const activeModel = useQuery({
     queryKey: ["active-model"],
@@ -546,6 +582,101 @@ export function ModelLabPage({
                     </button>
                   )}
                 </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="panel">
+        <div className="panel-head">
+          <h2>
+            <Database size={18} />{" "}
+            {t(
+              "Active Learning — Export YOLO depuis les incidents",
+              "Active Learning — YOLO Export from Incidents",
+            )}
+          </h2>
+        </div>
+        <p className="muted note">
+          {t(
+            "Transforme les incidents annotés par les responsables HSE (notamment les faux positifs) en dataset YOLO prêt pour la relecture et le ré-entraînement local.",
+            "Exports supervisor-reviewed incidents (especially false positives) into a local YOLO dataset ready for relabeling and retraining.",
+          )}
+        </p>
+
+        <div className="metrics compact-metrics top-gap">
+          {(
+            [
+              ["FALSE_POSITIVE", t("Faux positifs", "False positives")],
+              ["RESOLVED", t("Résolus", "Resolved")],
+              ["ACKNOWLEDGED", t("Pris en charge", "Acknowledged")],
+              ["OPEN", t("Ouverts", "Open")],
+            ] as const
+          ).map(([key, label]) => (
+            <article className="panel metric" key={key}>
+              <span>{label}</span>
+              <strong>{activeLearning.data?.counts?.[key] ?? 0}</strong>
+            </article>
+          ))}
+        </div>
+
+        <div className="toolbar top-gap">
+          {(["FALSE_POSITIVE", "RESOLVED", "ACKNOWLEDGED", "OPEN"] as const).map(
+            (st) => (
+              <label className="check" key={st}>
+                <input
+                  type="checkbox"
+                  checked={alStatuses.includes(st)}
+                  onChange={(e) =>
+                    setAlStatuses((prev) =>
+                      e.target.checked
+                        ? [...prev, st]
+                        : prev.filter((item) => item !== st),
+                    )
+                  }
+                />
+                {st}
+              </label>
+            ),
+          )}
+          <button
+            type="button"
+            disabled={
+              exportActiveLearning.isPending || alStatuses.length === 0
+            }
+            onClick={() => exportActiveLearning.mutate()}
+          >
+            <Download size={14} />{" "}
+            {t("Exporter dataset YOLO (ZIP)", "Export YOLO dataset (ZIP)")}
+          </button>
+        </div>
+
+        {exportActiveLearning.error && (
+          <Message error>{exportActiveLearning.error.message}</Message>
+        )}
+
+        {activeLearning.data && activeLearning.data.exports.length > 0 && (
+          <div className="top-gap">
+            {activeLearning.data.exports.map((exp) => (
+              <div className="row" key={exp.export_id}>
+                <div>
+                  <strong>{exp.export_id}</strong>
+                  <small className="block">
+                    {exp.samples} {t("images", "images")} ·{" "}
+                    {exp.false_positives} {t("faux positifs", "false positives")} ·{" "}
+                    {formatBytes(exp.zip_bytes)}
+                  </small>
+                </div>
+                {exp.zip_available && (
+                  <a
+                    className="button secondary"
+                    href={`${api}/active-learning/download/${exp.export_id}`}
+                    download={`${exp.export_id}.zip`}
+                  >
+                    <Download size={14} /> ZIP
+                  </a>
+                )}
               </div>
             ))}
           </div>

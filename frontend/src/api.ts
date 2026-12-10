@@ -125,6 +125,8 @@ export function equipmentLabel(name: string, t: Translate): string {
       boots: t("Chaussures", "Boots"),
       goggles: t("Lunettes", "Goggles"),
       forklift: t("Chariot", "Forklift"),
+      forklift_proximity: t("Proximité chariot", "Forklift proximity"),
+      zone_intrusion: t("Intrusion zone", "Zone intrusion"),
     }[name] ?? name
   );
 }

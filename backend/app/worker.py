@@ -69,6 +69,8 @@ DEFAULT_SEVERITY = {
     "goggles": "WARNING",
     "gloves": "WARNING",
     "boots": "WARNING",
+    "forklift_proximity": "CRITICAL",
+    "zone_intrusion": "CRITICAL",
 }
 
 
@@ -384,29 +386,167 @@ def persist_image_incidents(
     return recorded
 
 
-class BoundedCameraReader:
-    """Dedicated camera capture thread backed by a bounded queue to avoid frame lag."""
+def persist_hazard_alerts(
+    identifier: UUID,
+    hazards,
+    *,
+    source: str,
+    model_name: str,
+    rules: dict,
+    timestamp: float | None = None,
+    annotated_frame=None,
+    hazard_cooldown: dict[tuple, float] | None = None,
+) -> list[dict]:
+    """Persist spatial hazard incidents (forklift proximity & restricted zone intrusion)."""
+    if not hazards:
+        return []
+    severity_map = {**DEFAULT_SEVERITY, **(rules.get("severity") or {})}
+    cooldown = max(5.0, float(rules.get("cooldown_seconds", 10.0) or 10.0))
+    folder = STORAGE / str(identifier) / "incidents"
+    recorded: list[dict] = []
+    now_ts = float(timestamp) if timestamp is not None else 0.0
 
-    def __init__(self, camera_index: int, maxsize: int = 2):
+    with transaction() as db:
+        for hazard in hazards:
+            key = (
+                hazard.kind,
+                hazard.zone or "",
+                hazard.track_id if hazard.track_id is not None else hazard.person_index,
+            )
+            if hazard_cooldown is not None:
+                last_at = hazard_cooldown.get(key, -1e9)
+                if now_ts - last_at < cooldown:
+                    continue
+                hazard_cooldown[key] = now_ts
+
+            incident_id = uuid4()
+            has_snapshot = False
+            if annotated_frame is not None:
+                try:
+                    import cv2
+
+                    folder.mkdir(parents=True, exist_ok=True)
+                    snap_path = folder / f"{incident_id}.jpg"
+                    has_snapshot = bool(
+                        cv2.imwrite(
+                            str(snap_path),
+                            annotated_frame,
+                            [cv2.IMWRITE_JPEG_QUALITY, 88],
+                        )
+                    )
+                except OSError:
+                    logger.warning(
+                        "Failed to write hazard snapshot for %s", incident_id
+                    )
+
+            severity = severity_map.get(hazard.kind, "CRITICAL")
+            payload = {
+                "id": str(incident_id),
+                "track_id": hazard.track_id,
+                "person_index": hazard.person_index,
+                "equipment": hazard.kind,
+                "zone": hazard.zone,
+                "distance_ratio": hazard.distance_ratio,
+                "started_at": timestamp,
+                "timestamp": timestamp,
+                "confidence": float(hazard.confidence),
+                "resolved": False,
+                "observation_type": (
+                    "point_in_time" if source == "image" else "spatial_hazard"
+                ),
+                "temporal_tracking": source != "image",
+                "severity": severity,
+                "source": source,
+                "model": model_name,
+                "snapshot": has_snapshot,
+                "detail": hazard.detail,
+            }
+            db.add(
+                Incident(
+                    id=incident_id,
+                    analysis_id=identifier,
+                    equipment=hazard.kind,
+                    evidence=payload,
+                )
+            )
+            title = (
+                "Alerte proximité chariot"
+                if hazard.kind == "forklift_proximity"
+                else f"Intrusion zone · {hazard.zone or 'Danger'}"
+            )
+            db.add(
+                Notification(
+                    id=uuid4(),
+                    incident_id=incident_id,
+                    analysis_id=identifier,
+                    kind="INCIDENT_CREATED",
+                    severity=severity,
+                    title=title,
+                    message=hazard.detail or f"{title} sur {source}.",
+                    read=False,
+                )
+            )
+            recorded.append(payload)
+    return recorded
+
+
+class BoundedCameraReader:
+    """Dedicated camera/RTSP capture thread backed by a bounded queue with auto-reconnect."""
+
+    def __init__(self, source: int | str, maxsize: int = 2):
         import cv2
 
-        self.capture = cv2.VideoCapture(camera_index)
+        self.source = source
+        self.is_network = isinstance(source, str)
+        self.capture = self._open(cv2)
         if not self.capture.isOpened():
             self.capture.release()
-            raise ValueError("Caméra indisponible ou autorisation macOS refusée.")
+            msg = (
+                "Flux RTSP/IP inaccessible ou identifiants invalides."
+                if self.is_network
+                else "Caméra indisponible ou autorisation macOS refusée."
+            )
+            raise ValueError(msg)
         self.queue: queue.Queue = queue.Queue(maxsize=maxsize)
         self.stop_event = Event()
         self.thread = Thread(
-            target=self._run, name=f"camera-{camera_index}", daemon=True
+            target=self._run,
+            name=f"camera-{'rtsp' if self.is_network else source}",
+            daemon=True,
         )
         self.thread.start()
 
+    def _open(self, cv2):
+        cap = (
+            cv2.VideoCapture(self.source, cv2.CAP_FFMPEG)
+            if self.is_network
+            else cv2.VideoCapture(self.source)
+        )
+        try:
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        except cv2.error:
+            logger.debug("Camera backend does not support CAP_PROP_BUFFERSIZE")
+        return cap
+
     def _run(self) -> None:
+        from time import sleep
+
+        import cv2
+
+        retries = 0
         while not self.stop_event.is_set():
             ok, frame = self.capture.read()
             if not ok:
+                if self.is_network and retries < 5 and not self.stop_event.is_set():
+                    retries += 1
+                    logger.warning("RTSP stream drop; reconnect attempt %d/5", retries)
+                    self.capture.release()
+                    sleep(min(4.0, 0.5 * retries))
+                    self.capture = self._open(cv2)
+                    continue
                 self.stop_event.set()
                 break
+            retries = 0
             if self.queue.full():
                 try:
                     self.queue.get_nowait()
@@ -470,10 +610,19 @@ def process(job: Job, input_source, rules: dict):
     counts = Counter()
     tracks = set()
     cooldown_tracker: dict[str, float] = {}
+    hazard_cooldown: dict[tuple, float] = {}
     started = monotonic()
     model_name = selection()[0].name
     frame_skip = max(1, min(10, int(rules.get("frame_skip", 1) or 1)))
     imgsz = int(rules.get("imgsz", 640) or 640)
+    class_thresholds = rules.get("class_thresholds") or None
+    zones = rules.get("zones") or None
+    forklift_alerts = bool(rules.get("forklift_alerts", True))
+    forklift_proximity_ratio = float(rules.get("forklift_proximity_ratio", 0.35) or 0.35)
+    blur_faces = bool(
+        rules.get("blur_faces", False)
+        or (rules.get("annotation") or {}).get("blur_faces", False)
+    )
     try:
         import cv2
 
@@ -483,8 +632,9 @@ def process(job: Job, input_source, rules: dict):
             if frame is None:
                 raise ValueError("Image illisible.")
             tracker, fps, total = None, 0.0, 1
-        elif job.source == "live":
-            camera_reader = BoundedCameraReader(int(input_source), maxsize=2)
+        elif job.source in {"live", "rtsp"}:
+            cam_src = input_source if isinstance(input_source, str) else int(input_source)
+            camera_reader = BoundedCameraReader(cam_src, maxsize=2)
             tracker = active_detector.tracked(rules["confirmation_seconds"])
             fps = camera_reader.capture.get(cv2.CAP_PROP_FPS) or 30.0
             total = None
@@ -522,7 +672,7 @@ def process(job: Job, input_source, rules: dict):
                     if observed > timestamp
                     else max(timestamp, (raw_index - 1) / fps)
                 )
-            elif job.source == "live":
+            elif job.source in {"live", "rtsp"}:
                 timestamp = monotonic() - started
 
             should_infer = (
@@ -539,6 +689,10 @@ def process(job: Job, input_source, rules: dict):
                     tracker=tracker,
                     timestamp=timestamp,
                     image_size=imgsz,
+                    class_thresholds=class_thresholds,
+                    zones=zones,
+                    forklift_alerts=forklift_alerts,
+                    forklift_proximity_ratio=forklift_proximity_ratio,
                 )
                 last_prediction = prediction
             else:
@@ -553,7 +707,12 @@ def process(job: Job, input_source, rules: dict):
                         tracks.add(person.person.track_id)
 
             output = annotate(
-                frame, prediction, rules["threshold"], rules.get("annotation")
+                frame,
+                prediction,
+                rules["threshold"],
+                rules.get("annotation"),
+                zones=zones,
+                blur_faces=blur_faces,
             )
             frame_events = []
             if should_infer and job.source == "image":
@@ -582,6 +741,22 @@ def process(job: Job, input_source, rules: dict):
                     job.event_number += 1
                     job.events.append((job.event_number, event_payload))
 
+            if should_infer and prediction.hazards:
+                hazard_events = persist_hazard_alerts(
+                    job.id,
+                    prediction.hazards,
+                    source=job.source,
+                    model_name=model_name,
+                    rules=rules,
+                    timestamp=None if job.source == "image" else timestamp,
+                    annotated_frame=output,
+                    hazard_cooldown=None if job.source == "image" else hazard_cooldown,
+                )
+                frame_events.extend(hazard_events)
+                for event_payload in hazard_events:
+                    job.event_number += 1
+                    job.events.append((job.event_number, event_payload))
+
             current_fps = index / elapsed
             eta_seconds = (
                 max(0.0, (total - index) / current_fps)
@@ -607,18 +782,22 @@ def process(job: Job, input_source, rules: dict):
                 "device": prediction.device,
                 "imgsz": imgsz,
                 "frame_skip": frame_skip,
+                "blur_faces": blur_faces,
                 "observations": dict(counts),
                 "equipment_counts": dict(equipment_counts),
                 "tracked_people": len(tracks),
                 "people": jsonable_encoder(prediction.people),
                 "detections": jsonable_encoder(prediction.detections),
+                "hazards": jsonable_encoder(prediction.hazards),
                 "events": frame_events if should_infer else [],
             }
             if job.source == "image":
                 if not cv2.imwrite(str(folder / "result.jpg"), output):
                     raise OSError("Image annotée impossible à écrire")
                 break
-            if job.source == "video" or (job.source == "live" and rules.get("record")):
+            if job.source == "video" or (
+                job.source in {"live", "rtsp"} and rules.get("record")
+            ):
                 if writer is None:
                     writer = video_writer(
                         folder / "result.mp4",
@@ -627,7 +806,7 @@ def process(job: Job, input_source, rules: dict):
                         fps if 0 < fps <= 240 else 30,
                     )
                 writer.stdin.write(output.tobytes())
-            if job.source == "live":
+            if job.source in {"live", "rtsp"}:
                 success, jpeg = cv2.imencode(
                     ".jpg", output, [cv2.IMWRITE_JPEG_QUALITY, 82]
                 )
@@ -639,9 +818,9 @@ def process(job: Job, input_source, rules: dict):
             writer.stdin.close()
             if writer.wait(timeout=30):
                 raise ValueError("Échec de l’encodage vidéo.")
-            result["recording"] = job.source == "live"
+            result["recording"] = job.source in {"live", "rtsp"}
         if job.stop.is_set():
-            status = "STOPPED" if job.source == "live" else "CANCELLED"
+            status = "STOPPED" if job.source in {"live", "rtsp"} else "CANCELLED"
         elif result:
             status = "COMPLETED"
         else:

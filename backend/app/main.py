@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from statistics import median
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 from xml.sax.saxutils import escape
 from zipfile import BadZipFile, ZipFile
@@ -36,11 +37,15 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from PIL import UnidentifiedImageError
 from PIL.Image import DecompressionBombError
 from PIL.Image import open as open_image
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from ai.datasets.active_learning import (
+    export_active_learning_bundle,
+    list_active_learning_exports,
+)
 from ai.inference.detector import Detector
 from ai.training.publish import DIRECTORY, MANIFEST_NAME, WEIGHTS_NAME, checksum
 from ai.training.runtime import select_device
@@ -76,7 +81,34 @@ from backend.app.worker import (
 )
 
 EquipmentName = Literal["helmet", "vest", "gloves", "boots", "goggles"]
+SeverityEquipmentName = Literal[
+    "helmet",
+    "vest",
+    "gloves",
+    "boots",
+    "goggles",
+    "forklift_proximity",
+    "zone_intrusion",
+]
+ThresholdClassName = Literal[
+    "person",
+    "helmet",
+    "vest",
+    "gloves",
+    "boots",
+    "goggles",
+    "no_helmet",
+    "no_vest",
+    "no_gloves",
+    "no_boots",
+    "no_goggles",
+    "forklift",
+]
 SeverityLevel = Literal["INFO", "WARNING", "CRITICAL"]
+ACTIVE_LEARNING_ROOT = Path(
+    os.getenv("SAFEWORK_ACTIVE_LEARNING", "storage/active_learning")
+).resolve()
+EXPORT_ID_PATTERN = re.compile(r"^al-\d{8}T\d{6}Z$")
 
 
 @asynccontextmanager
@@ -119,6 +151,11 @@ DEFAULT = {
     "confirmation_seconds": 3,
     "cooldown_seconds": 10,
     "severity": dict(DEFAULT_SEVERITY),
+    "blur_faces": False,
+    "forklift_alerts": True,
+    "forklift_proximity_ratio": 0.35,
+    "class_thresholds": {},
+    "zones": [],
 }
 MODEL_ID_PATTERN = re.compile(r"^[a-zA-Z0-9._-]{1,100}$")
 ALLOWED_ARTIFACTS = {
@@ -159,6 +196,7 @@ async def protect_local_requests(request: Request, call_next):
         )
     if request.method == "POST" and request.url.path in {
         "/api/v1/analysis/images",
+        "/api/v1/analysis/images/batch",
         "/api/v1/analysis/videos",
     }:
         length = request.headers.get("content-length")
@@ -166,9 +204,31 @@ async def protect_local_requests(request: Request, call_next):
             return JSONResponse(
                 {"detail": "Longueur de fichier requise."}, status_code=411
             )
-        if int(length) > MAX_BYTES + 1024 * 1024:
+        limit = (
+            MAX_BYTES * 4
+            if request.url.path == "/api/v1/analysis/images/batch"
+            else MAX_BYTES
+        )
+        if int(length) > limit + 1024 * 1024:
             return JSONResponse({"detail": "Fichier trop volumineux."}, status_code=413)
     return await call_next(request)
+
+
+class ZoneConfig(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    polygon: list[tuple[float, float]] = Field(min_length=3, max_length=16)
+    required: list[EquipmentName] = Field(default_factory=list, max_length=5)
+    alert_on_entry: bool = False
+
+    @field_validator("polygon")
+    @classmethod
+    def check_coords(cls, points: list[tuple[float, float]]):
+        cleaned = []
+        for x, y in points:
+            if not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
+                raise ValueError("Les coordonnées de zone doivent être entre 0 et 1.")
+            cleaned.append((float(x), float(y)))
+        return cleaned
 
 
 class Rules(BaseModel):
@@ -176,9 +236,24 @@ class Rules(BaseModel):
     threshold: float = Field(ge=0.15, le=1)
     confirmation_seconds: float = Field(ge=0, le=60)
     cooldown_seconds: float = Field(default=10, ge=0, le=300)
-    severity: dict[EquipmentName, SeverityLevel] = Field(
+    severity: dict[SeverityEquipmentName, SeverityLevel] = Field(
         default_factory=lambda: dict(DEFAULT_SEVERITY)
     )
+    blur_faces: bool = False
+    forklift_alerts: bool = True
+    forklift_proximity_ratio: float = Field(default=0.35, ge=0.05, le=2.0)
+    class_thresholds: dict[ThresholdClassName, float] = Field(default_factory=dict)
+    zones: list[ZoneConfig] = Field(default_factory=list, max_length=10)
+
+    @field_validator("class_thresholds")
+    @classmethod
+    def check_class_thresholds(cls, mapping: dict[str, float]):
+        for key, value in mapping.items():
+            if not (0.15 <= float(value) <= 1.0):
+                raise ValueError(
+                    f"Seuil invalide pour {key} (doit être entre 0.15 et 1.0)."
+                )
+        return {k: float(v) for k, v in mapping.items()}
 
 
 class ProfilePayload(BaseModel):
@@ -194,15 +269,42 @@ class AnnotationOptions(BaseModel):
     tracking: bool = True
     equipment: bool = True
     compliance: bool = True
+    blur_faces: bool = False
 
 
 class Camera(BaseModel):
     camera: int = Field(default=0, ge=0, le=15)
+    rtsp_url: str | None = Field(default=None, max_length=500)
+    name: str | None = Field(default=None, max_length=120)
     record: bool = False
     threshold: float | None = Field(default=None, ge=0.15, le=1)
     imgsz: Literal[320, 480, 640, 800, 960] = 640
     frame_skip: int = Field(default=1, ge=1, le=10)
+    blur_faces: bool | None = None
+    forklift_alerts: bool | None = None
     annotation: AnnotationOptions = Field(default_factory=AnnotationOptions)
+
+
+class ActiveLearningExportRequest(BaseModel):
+    statuses: list[
+        Literal["FALSE_POSITIVE", "RESOLVED", "ACKNOWLEDGED", "OPEN"]
+    ] = Field(default_factory=lambda: ["FALSE_POSITIVE", "RESOLVED", "ACKNOWLEDGED"])
+
+
+def _validate_stream_url(raw_url: str) -> tuple[str, str]:
+    """Validate an IP/RTSP stream URL and return (url, masked_display_label)."""
+    cleaned = raw_url.strip()
+    if any(ch in cleaned for ch in ("\r", "\n", "\x00", " ")):
+        raise HTTPException(422, "URL de flux RTSP/IP invalide.")
+    parts = urlsplit(cleaned)
+    if parts.scheme.lower() not in {"rtsp", "rtsps", "http", "https"} or not parts.hostname:
+        raise HTTPException(
+            422,
+            "Seuls les flux rtsp://, rtsps://, http:// ou https:// avec hôte valide sont acceptés.",
+        )
+    host = parts.hostname + (f":{parts.port}" if parts.port else "")
+    masked = f"{parts.scheme.lower()}://{host}{parts.path or ''}"
+    return cleaned, masked
 
 
 class IncidentUpdate(BaseModel):
@@ -927,9 +1029,19 @@ def start(
     threshold=None,
     imgsz=640,
     frame_skip=1,
+    blur_faces: bool | None = None,
+    forklift_alerts: bool | None = None,
+    allow_queue: bool = False,
 ):
     with LOCK:
-        if jobs or training_runners:
+        if training_runners:
+            raise HTTPException(409, "Un entraînement local est déjà en cours.")
+        if allow_queue:
+            if any(j.source != "image" for j in jobs.values()):
+                raise HTTPException(
+                    409, "Une session vidéo ou caméra est déjà en cours."
+                )
+        elif jobs:
             raise HTTPException(
                 409, "Une analyse ou un entraînement est déjà en cours."
             )
@@ -943,6 +1055,10 @@ def start(
         }
         if threshold is not None:
             rules["threshold"] = threshold
+        if blur_faces is not None:
+            rules["blur_faces"] = blur_faces
+        if forklift_alerts is not None:
+            rules["forklift_alerts"] = forklift_alerts
         with transaction() as db:
             db.add(
                 Analysis(
@@ -957,7 +1073,7 @@ def start(
         job = Job(identifier, source)
         jobs[identifier] = job
         POOL.submit(process, job, origin, rules)
-    return {"id": identifier, "status": "RUNNING"}
+    return {"id": identifier, "status": "RUNNING", "name": name}
 
 
 def require_model():
@@ -984,6 +1100,8 @@ def upload(
     imgsz: int = 640,
     frame_skip: int = 1,
     annotation: dict | None = None,
+    blur_faces: bool | None = None,
+    allow_queue: bool = False,
 ):
     require_model()
     name = Path(file.filename or "media").name
@@ -1036,6 +1154,8 @@ def upload(
             imgsz=imgsz,
             frame_skip=frame_skip,
             annotation=annotation,
+            blur_faces=blur_faces,
+            allow_queue=allow_queue,
         )
     except Exception:
         shutil.rmtree(folder, ignore_errors=True)
@@ -1049,6 +1169,7 @@ def image(
     file: Annotated[UploadFile, File()],
     threshold: Annotated[float | None, Form(ge=0.15, le=1)] = None,
     imgsz: Annotated[int, Form(ge=320, le=960)] = 640,
+    blur_faces: Annotated[bool | None, Form()] = None,
     annotation: Annotated[str | None, Form()] = None,
 ):
     if imgsz not in {320, 480, 640, 800, 960}:
@@ -1058,8 +1179,41 @@ def image(
         file,
         threshold=threshold,
         imgsz=imgsz,
+        blur_faces=blur_faces,
         annotation=_parse_annotation_override(annotation),
     )
+
+
+@api.post("/analysis/images/batch", status_code=202)
+def image_batch(
+    files: Annotated[list[UploadFile], File()],
+    threshold: Annotated[float | None, Form(ge=0.15, le=1)] = None,
+    imgsz: Annotated[int, Form(ge=320, le=960)] = 640,
+    blur_faces: Annotated[bool | None, Form()] = None,
+    annotation: Annotated[str | None, Form()] = None,
+):
+    if imgsz not in {320, 480, 640, 800, 960}:
+        raise HTTPException(422, "Résolution d’inférence invalide.")
+    if not files:
+        raise HTTPException(422, "Sélectionnez au moins une image.")
+    if len(files) > 20:
+        raise HTTPException(422, "Maximum 20 images par lot.")
+    require_model()
+    parsed_ann = _parse_annotation_override(annotation)
+    created = []
+    for item in files:
+        created.append(
+            upload(
+                "image",
+                item,
+                threshold=threshold,
+                imgsz=imgsz,
+                blur_faces=blur_faces,
+                annotation=parsed_ann,
+                allow_queue=True,
+            )
+        )
+    return {"batch_id": str(uuid4()), "count": len(created), "sessions": created}
 
 
 @api.post("/analysis/videos", status_code=202)
@@ -1068,6 +1222,7 @@ def video(
     threshold: Annotated[float | None, Form(ge=0.15, le=1)] = None,
     imgsz: Annotated[int, Form(ge=320, le=960)] = 640,
     frame_skip: Annotated[int, Form(ge=1, le=10)] = 1,
+    blur_faces: Annotated[bool | None, Form()] = None,
     annotation: Annotated[str | None, Form()] = None,
 ):
     if imgsz not in {320, 480, 640, 800, 960}:
@@ -1078,6 +1233,7 @@ def video(
         threshold=threshold,
         imgsz=imgsz,
         frame_skip=frame_skip,
+        blur_faces=blur_faces,
         annotation=_parse_annotation_override(annotation),
     )
 
@@ -1089,15 +1245,34 @@ def live(data: Camera):
     folder = STORAGE / str(identifier)
     folder.mkdir(parents=True)
     try:
+        if data.rtsp_url:
+            stream_url, masked = _validate_stream_url(data.rtsp_url)
+            label = (data.name.strip() if data.name else "") or f"RTSP · {masked}"
+            return start(
+                identifier,
+                "rtsp",
+                label[:255],
+                stream_url,
+                record=data.record,
+                threshold=data.threshold,
+                imgsz=data.imgsz,
+                frame_skip=data.frame_skip,
+                blur_faces=data.blur_faces,
+                forklift_alerts=data.forklift_alerts,
+                annotation=data.annotation.model_dump(),
+            )
+        label = (data.name.strip() if data.name else "") or f"Camera {data.camera}"
         return start(
             identifier,
             "live",
-            f"Camera {data.camera}",
+            label[:255],
             data.camera,
             record=data.record,
             threshold=data.threshold,
             imgsz=data.imgsz,
             frame_skip=data.frame_skip,
+            blur_faces=data.blur_faces,
+            forklift_alerts=data.forklift_alerts,
             annotation=data.annotation.model_dump(),
         )
     except Exception:
@@ -1110,6 +1285,74 @@ def record_for(db, identifier):
     if record is None:
         raise HTTPException(404, "Session introuvable.")
     return record
+
+
+@api.get("/sessions")
+def list_sessions(
+    response: Response,
+    offset: int = 0,
+    limit: int = 25,
+    source: Literal["image", "video", "live", "rtsp"] | None = None,
+    status: str | None = None,
+    query: Annotated[str | None, Query(max_length=80)] = None,
+    order: Literal["newest", "oldest"] = "newest",
+):
+    direction = (
+        Analysis.created_at.desc() if order == "newest" else Analysis.created_at.asc()
+    )
+    with transaction() as db:
+        stmt = select(Analysis)
+        count_stmt = select(func.count()).select_from(Analysis)
+        filters = []
+        if source:
+            filters.append(Analysis.source == source)
+        if status:
+            filters.append(Analysis.status == status)
+        if query:
+            filters.append(Analysis.name.icontains(query, autoescape=True))
+        for cond in filters:
+            stmt = stmt.where(cond)
+            count_stmt = count_stmt.where(cond)
+        total = db.scalar(count_stmt) or 0
+        rows = db.scalars(
+            stmt.order_by(direction, Analysis.id)
+            .offset(max(0, offset))
+            .limit(min(max(limit, 1), 100))
+        ).all()
+        ids = [row.id for row in rows]
+        inc_counts: dict[UUID, int] = {}
+        if ids:
+            inc_rows = db.execute(
+                select(Incident.analysis_id, func.count())
+                .where(
+                    Incident.analysis_id.in_(ids),
+                    Incident.status != "ARCHIVED",
+                )
+                .group_by(Incident.analysis_id)
+            ).all()
+            inc_counts = {analysis_id: int(cnt) for analysis_id, cnt in inc_rows}
+
+    response.headers["X-Total-Count"] = str(total)
+    payload = []
+    for row in rows:
+        encoded = jsonable_encoder(row)
+        encoded["incident_count"] = inc_counts.get(row.id, 0)
+        ext = "jpg" if row.source == "image" else "mp4"
+        encoded["has_media"] = (STORAGE / str(row.id) / f"result.{ext}").is_file()
+        payload.append(encoded)
+    return payload
+
+
+@api.delete("/sessions/{identifier}", status_code=204)
+def delete_session(identifier: UUID):
+    if identifier in jobs:
+        raise HTTPException(409, "Impossible de supprimer une session active.")
+    with transaction() as db:
+        record = record_for(db, identifier)
+        if record.status == "RUNNING":
+            raise HTTPException(409, "Impossible de supprimer une session en cours.")
+        db.delete(record)
+    shutil.rmtree(STORAGE / str(identifier), ignore_errors=True)
 
 
 @api.get("/sessions/{identifier}")
@@ -1144,7 +1387,7 @@ def stop(identifier: UUID):
 @api.get("/live/sessions/{identifier}/stream")
 async def stream(identifier: UUID):
     job = jobs.get(identifier)
-    if not job or job.source != "live":
+    if not job or job.source not in {"live", "rtsp"}:
         raise HTTPException(404, "Flux indisponible.")
 
     async def frames():
@@ -1743,6 +1986,93 @@ async def websocket(ws: WebSocket, identifier: UUID):
         await ws.close()
     except WebSocketDisconnect:
         return
+
+
+@api.get("/active-learning/summary")
+def active_learning_summary():
+    with transaction() as db:
+        rows = db.execute(
+            select(Incident.status, func.count()).group_by(Incident.status)
+        ).all()
+        counts = {status: int(cnt) for status, cnt in rows}
+    return {
+        "counts": {
+            "FALSE_POSITIVE": counts.get("FALSE_POSITIVE", 0),
+            "RESOLVED": counts.get("RESOLVED", 0),
+            "ACKNOWLEDGED": counts.get("ACKNOWLEDGED", 0),
+            "OPEN": counts.get("OPEN", 0),
+        },
+        "exports": list_active_learning_exports(ACTIVE_LEARNING_ROOT),
+    }
+
+
+@api.post("/active-learning/export", status_code=201)
+def active_learning_export(payload: ActiveLearningExportRequest):
+    statuses = list(dict.fromkeys(payload.statuses))
+    if not statuses:
+        raise HTTPException(422, "Sélectionnez au moins un statut d’incident.")
+    with transaction() as db:
+        rows = db.scalars(
+            select(Incident)
+            .where(Incident.status.in_(statuses))
+            .order_by(Incident.created_at.desc())
+        ).all()
+        analysis_ids = list({row.analysis_id for row in rows})
+        analyses_by_id: dict[UUID, Analysis] = {}
+        if analysis_ids:
+            for item in db.scalars(
+                select(Analysis).where(Analysis.id.in_(analysis_ids))
+            ).all():
+                analyses_by_id[item.id] = item
+
+    export_items = []
+    for row in rows:
+        parent = analyses_by_id.get(row.analysis_id)
+        detections = (
+            (parent.result or {}).get("detections", []) if parent is not None else []
+        )
+        export_items.append(
+            {
+                "id": str(row.id),
+                "analysis_id": str(row.analysis_id),
+                "equipment": row.equipment,
+                "status": row.status,
+                "comment": row.comment,
+                "detections": detections,
+            }
+        )
+
+    if not export_items:
+        raise HTTPException(
+            404,
+            "Aucun incident correspondant aux statuts demandés n’est disponible pour l’export.",
+        )
+
+    summary = export_active_learning_bundle(
+        export_items,
+        sessions_root=STORAGE,
+        export_root=ACTIVE_LEARNING_ROOT,
+    )
+    if summary["samples"] == 0:
+        raise HTTPException(
+            404,
+            "Aucune image source ou capture d’incident n’a été trouvée sur disque.",
+        )
+    return summary
+
+
+@api.get("/active-learning/download/{export_id}")
+def active_learning_download(export_id: str):
+    if not EXPORT_ID_PATTERN.match(export_id):
+        raise HTTPException(400, "Identifiant d’export invalide.")
+    zip_path = (ACTIVE_LEARNING_ROOT / f"{export_id}.zip").resolve()
+    if not zip_path.is_relative_to(ACTIVE_LEARNING_ROOT) or not zip_path.is_file():
+        raise HTTPException(404, "Archive Active Learning introuvable.")
+    return FileResponse(
+        zip_path,
+        media_type="application/zip",
+        filename=f"{export_id}.zip",
+    )
 
 
 app.include_router(api)

@@ -12,6 +12,7 @@ import {
   ChartNoAxesCombined,
   CheckCheck,
   FlaskConical,
+  History,
   Image,
   Settings,
   ShieldCheck,
@@ -30,6 +31,7 @@ import {
 } from "react-router-dom";
 import { enableAudio, request, settingsKey, soundKey } from "./api";
 import { AnalyticsPage } from "./pages/AnalyticsPage";
+import { HistoryPage } from "./pages/HistoryPage";
 import { ImageAnalysisPage } from "./pages/ImageAnalysisPage";
 import { IncidentsPage } from "./pages/IncidentsPage";
 import { LiveDetectionPage } from "./pages/LiveDetectionPage";
@@ -52,6 +54,7 @@ const navigation = [
   ["/live", "Détection en direct", "Live Detection", Camera],
   ["/videos", "Analyse vidéo", "Video Analysis", Video],
   ["/images", "Analyse d’image", "Image Analysis", Image],
+  ["/history", "Historique", "History", History],
   ["/incidents", "Incidents", "Incidents", Bell],
   ["/analytics", "Statistiques", "Analytics", ChartNoAxesCombined],
   ["/models", "Laboratoire IA", "Model Lab", FlaskConical],
@@ -283,6 +286,7 @@ function App() {
               element={<OverviewPage t={t} health={health.data} />}
             />
             <Route path="/analytics" element={<AnalyticsPage t={t} />} />
+            <Route path="/history" element={<HistoryPage t={t} />} />
             <Route path="/images" element={<ImageAnalysisPage t={t} />} />
             <Route
               path="/videos"

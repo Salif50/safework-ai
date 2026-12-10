@@ -25,11 +25,16 @@ export function LiveDetectionPage({
   pushToast: (toast: Omit<ToastMessage, "id">) => void;
 }) {
   const [id, setId] = useState("");
+  const [sourceMode, setSourceMode] = useState<"webcam" | "rtsp">("webcam");
   const [camera, setCamera] = useState(0);
+  const [rtspUrl, setRtspUrl] = useState("");
+  const [streamName, setStreamName] = useState("");
   const [record, setRecord] = useState(false);
   const [threshold, setThreshold] = useState(0.5);
   const [imgsz, setImgsz] = useState<320 | 480 | 640 | 800 | 960>(640);
   const [frameSkip, setFrameSkip] = useState(1);
+  const [blurFaces, setBlurFaces] = useState(false);
+  const [forkliftAlerts, setForkliftAlerts] = useState(true);
   const [annotation, setAnnotation] = useState<AnnotationOptions>({
     boxes: true,
     scores: true,
@@ -37,6 +42,7 @@ export function LiveDetectionPage({
     tracking: true,
     equipment: true,
     compliance: true,
+    blur_faces: false,
   });
   const [liveAlerts, setLiveAlerts] = useState<
     { id: string; equipment: string; at: string; resolved: boolean }[]
@@ -130,18 +136,28 @@ export function LiveDetectionPage({
   }, [active, cache, id, pushToast, t]);
 
   const start = useMutation({
-    mutationFn: () =>
-      request<{ id: string }>(
+    mutationFn: () => {
+      if (sourceMode === "rtsp" && !rtspUrl.trim()) {
+        throw new Error(
+          t("Saisissez une URL RTSP/IP valide.", "Enter a valid RTSP/IP URL."),
+        );
+      }
+      return request<{ id: string }>(
         "/live/sessions",
         json("POST", {
           camera,
+          rtsp_url: sourceMode === "rtsp" ? rtspUrl.trim() : null,
+          name: streamName.trim() || null,
           record,
           threshold,
           imgsz,
           frame_skip: frameSkip,
-          annotation,
+          blur_faces: blurFaces,
+          forklift_alerts: forkliftAlerts,
+          annotation: { ...annotation, blur_faces: blurFaces },
         }),
-      ),
+      );
+    },
     onSuccess: (value) => {
       setLiveAlerts([]);
       setId(value.id);
@@ -193,30 +209,69 @@ export function LiveDetectionPage({
     <>
       <section className="panel toolbar">
         <label>
-          {t("Caméra", "Camera")}
-          {cameras.data?.length ? (
-            <select
-              value={camera}
-              onChange={(event) => setCamera(Number(event.target.value))}
-              disabled={active}
-            >
-              {cameras.data.map((device) => (
-                <option value={device.index} key={device.index}>
-                  {device.name}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <input
-              type="number"
-              min="0"
-              max="15"
-              value={camera}
-              onChange={(event) => setCamera(Number(event.target.value))}
-              disabled={active}
-            />
-          )}
+          {t("Type de flux", "Stream source")}
+          <select
+            value={sourceMode}
+            disabled={active}
+            onChange={(e) =>
+              setSourceMode(e.target.value === "rtsp" ? "rtsp" : "webcam")
+            }
+          >
+            <option value="webcam">{t("Webcam locale", "Local webcam")}</option>
+            <option value="rtsp">{t("Caméra IP / RTSP", "IP / RTSP camera")}</option>
+          </select>
         </label>
+
+        {sourceMode === "webcam" ? (
+          <label>
+            {t("Caméra", "Camera")}
+            {cameras.data?.length ? (
+              <select
+                value={camera}
+                onChange={(event) => setCamera(Number(event.target.value))}
+                disabled={active}
+              >
+                {cameras.data.map((device) => (
+                  <option value={device.index} key={device.index}>
+                    {device.name}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                type="number"
+                min="0"
+                max="15"
+                value={camera}
+                onChange={(event) => setCamera(Number(event.target.value))}
+                disabled={active}
+              />
+            )}
+          </label>
+        ) : (
+          <>
+            <label>
+              {t("URL RTSP / HTTP", "RTSP / HTTP URL")}
+              <input
+                type="text"
+                placeholder="rtsp://192.168.1.50:554/stream1"
+                value={rtspUrl}
+                disabled={active}
+                onChange={(e) => setRtspUrl(e.target.value)}
+              />
+            </label>
+            <label>
+              {t("Nom du flux", "Stream label")}
+              <input
+                type="text"
+                placeholder={t("Ex: Entrée Chantier Nord", "e.g. North Gate")}
+                value={streamName}
+                disabled={active}
+                onChange={(e) => setStreamName(e.target.value)}
+              />
+            </label>
+          </>
+        )}
 
         <label className="check">
           <input
@@ -227,6 +282,26 @@ export function LiveDetectionPage({
           />
           <Video size={15} />
           {t("Enregistrer", "Record")}
+        </label>
+
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={blurFaces}
+            disabled={active}
+            onChange={(event) => setBlurFaces(event.target.checked)}
+          />
+          {t("Flouter visages (RGPD)", "Blur faces (GDPR)")}
+        </label>
+
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={forkliftAlerts}
+            disabled={active}
+            onChange={(event) => setForkliftAlerts(event.target.checked)}
+          />
+          {t("Alertes chariot", "Forklift alerts")}
         </label>
 
         <button

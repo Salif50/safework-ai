@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, Trash2 } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { equipmentLabel, json, request } from "../api";
 import { Message } from "../components/Common";
 import type {
@@ -9,10 +9,77 @@ import type {
   SeverityLevel,
   ToastMessage,
   Translate,
+  ZoneConfig,
 } from "../types";
 
 const EQUIPMENTS = ["helmet", "vest", "boots", "goggles", "gloves"] as const;
+const SEVERITY_KEYS = [
+  "helmet",
+  "vest",
+  "boots",
+  "goggles",
+  "gloves",
+  "forklift_proximity",
+  "zone_intrusion",
+] as const;
+const CLASS_THRESHOLD_KEYS = [
+  "helmet",
+  "vest",
+  "no_helmet",
+  "no_vest",
+  "no_goggles",
+  "goggles",
+  "gloves",
+  "boots",
+  "forklift",
+] as const;
 const SEVERITIES: SeverityLevel[] = ["INFO", "WARNING", "CRITICAL"];
+
+const ZONE_PRESETS: Record<
+  string,
+  { fr: string; en: string; polygon: [number, number][] }
+> = {
+  center: {
+    fr: "Zone centrale",
+    en: "Center zone",
+    polygon: [
+      [0.25, 0.25],
+      [0.75, 0.25],
+      [0.75, 0.8],
+      [0.25, 0.8],
+    ],
+  },
+  left: {
+    fr: "Moitié gauche",
+    en: "Left half",
+    polygon: [
+      [0.02, 0.05],
+      [0.5, 0.05],
+      [0.5, 0.95],
+      [0.02, 0.95],
+    ],
+  },
+  right: {
+    fr: "Moitié droite",
+    en: "Right half",
+    polygon: [
+      [0.5, 0.05],
+      [0.98, 0.05],
+      [0.98, 0.95],
+      [0.5, 0.95],
+    ],
+  },
+  corridor: {
+    fr: "Couloir bas (engins)",
+    en: "Lower corridor (vehicles)",
+    polygon: [
+      [0.05, 0.55],
+      [0.95, 0.55],
+      [0.95, 0.98],
+      [0.05, 0.98],
+    ],
+  },
+};
 
 export function SafetyRulesPage({
   t,
@@ -25,6 +92,11 @@ export function SafetyRulesPage({
   const [selectedProfile, setSelectedProfile] = useState("");
   const [newProfileName, setNewProfileName] = useState("");
   const [newProfileDesc, setNewProfileDesc] = useState("");
+  const [zones, setZones] = useState<ZoneConfig[]>([]);
+  const [newZoneName, setNewZoneName] = useState("");
+  const [newZonePreset, setNewZonePreset] = useState("center");
+  const [newZoneAlert, setNewZoneAlert] = useState(true);
+  const [newZoneReq, setNewZoneReq] = useState<string[]>([]);
 
   const values = useQuery({
     queryKey: ["rules"],
@@ -36,6 +108,16 @@ export function SafetyRulesPage({
     queryFn: () =>
       request<Record<string, SafetyProfileEntry>>("/safety-rules/profiles"),
   });
+
+  const activeData: Rule | undefined =
+    (selectedProfile ? profiles.data?.[selectedProfile] : undefined) ??
+    values.data;
+
+  useEffect(() => {
+    if (activeData) {
+      setZones(activeData.zones ?? []);
+    }
+  }, [activeData]);
 
   const save = useMutation({
     mutationFn: (rule: Rule) => request("/safety-rules", json("PATCH", rule)),
@@ -74,16 +156,24 @@ export function SafetyRulesPage({
     },
   });
 
-  const activeData: Rule | undefined =
-    (selectedProfile ? profiles.data?.[selectedProfile] : undefined) ??
-    values.data;
-
   function extractFormRule(form: HTMLFormElement): Rule {
     const fields = new FormData(form);
     const severity: Record<string, SeverityLevel> = {};
-    for (const eq of EQUIPMENTS) {
+    for (const eq of SEVERITY_KEYS) {
       severity[eq] = (String(fields.get(`sev_${eq}`)) ||
-        "WARNING") as SeverityLevel;
+        (eq === "forklift_proximity" || eq === "zone_intrusion"
+          ? "CRITICAL"
+          : "WARNING")) as SeverityLevel;
+    }
+    const class_thresholds: Record<string, number> = {};
+    for (const cls of CLASS_THRESHOLD_KEYS) {
+      const raw = String(fields.get(`ct_${cls}`) ?? "").trim();
+      if (raw !== "") {
+        const parsed = Number(raw);
+        if (Number.isFinite(parsed) && parsed >= 0.15 && parsed <= 1.0) {
+          class_thresholds[cls] = parsed;
+        }
+      }
     }
     return {
       required: fields.getAll("equipment").map(String),
@@ -91,12 +181,37 @@ export function SafetyRulesPage({
       confirmation_seconds: Number(fields.get("confirmation")),
       cooldown_seconds: Number(fields.get("cooldown")),
       severity,
+      blur_faces: fields.get("blur_faces") === "on",
+      forklift_alerts: fields.get("forklift_alerts") === "on",
+      forklift_proximity_ratio: Number(
+        fields.get("forklift_proximity_ratio") || 0.35,
+      ),
+      class_thresholds,
+      zones,
     };
   }
 
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     save.mutate(extractFormRule(event.currentTarget));
+  }
+
+  function addZone() {
+    const preset = ZONE_PRESETS[newZonePreset] ?? ZONE_PRESETS.center;
+    const name =
+      newZoneName.trim() ||
+      t(`Zone ${zones.length + 1}`, `Zone ${zones.length + 1}`);
+    setZones((prev) => [
+      ...prev.slice(0, 9),
+      {
+        name,
+        polygon: preset.polygon,
+        required: newZoneReq,
+        alert_on_entry: newZoneAlert,
+      },
+    ]);
+    setNewZoneName("");
+    setNewZoneReq([]);
   }
 
   const customProfiles = Object.values(profiles.data ?? {}).filter(
@@ -125,10 +240,13 @@ export function SafetyRulesPage({
               value={selectedProfile}
               onChange={(event) => setSelectedProfile(event.target.value)}
             >
-              <option value="">{t("Règle active enregistrée", "Active saved rule")}</option>
+              <option value="">
+                {t("Règle active enregistrée", "Active saved rule")}
+              </option>
               {Object.entries(profiles.data ?? {}).map(([key, item]) => (
                 <option key={key} value={key}>
-                  {item.label} {item.builtin ? "" : `(${t("Personnalisé", "Custom")})`}
+                  {item.label}{" "}
+                  {item.builtin ? "" : `(${t("Personnalisé", "Custom")})`}
                 </option>
               ))}
             </select>
@@ -150,7 +268,10 @@ export function SafetyRulesPage({
           >
             <fieldset>
               <legend>
-                {t("Équipements obligatoires & sévérité", "Required PPE & severity")}
+                {t(
+                  "Équipements obligatoires & sévérité",
+                  "Required PPE & severity",
+                )}
               </legend>
               {EQUIPMENTS.map((eq) => (
                 <div className="rule-row" key={eq}>
@@ -176,11 +297,27 @@ export function SafetyRulesPage({
                   </select>
                 </div>
               ))}
+              {(["forklift_proximity", "zone_intrusion"] as const).map((hz) => (
+                <div className="rule-row" key={hz}>
+                  <span>{equipmentLabel(hz, t)}</span>
+                  <select
+                    name={`sev_${hz}`}
+                    aria-label={`${hz} severity`}
+                    defaultValue={activeData.severity?.[hz] ?? "CRITICAL"}
+                  >
+                    {SEVERITIES.map((lvl) => (
+                      <option key={lvl} value={lvl}>
+                        {lvl}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ))}
             </fieldset>
 
             <div className="controls-grid">
               <label>
-                {t("Seuil de confiance", "Confidence threshold")}
+                {t("Seuil de confiance global", "Global confidence threshold")}
                 <input
                   type="number"
                   required
@@ -215,7 +352,231 @@ export function SafetyRulesPage({
                   defaultValue={activeData.cooldown_seconds ?? 10}
                 />
               </label>
+              <label>
+                {t(
+                  "Rayon proximité chariot (ratio)",
+                  "Forklift proximity ratio",
+                )}
+                <input
+                  type="number"
+                  name="forklift_proximity_ratio"
+                  min="0.05"
+                  max="2"
+                  step="0.05"
+                  defaultValue={activeData.forklift_proximity_ratio ?? 0.35}
+                />
+              </label>
             </div>
+
+            <div className="toolbar">
+              <label className="check">
+                <input
+                  type="checkbox"
+                  name="blur_faces"
+                  defaultChecked={Boolean(activeData.blur_faces)}
+                />
+                {t(
+                  "Floutage RGPD automatique des visages (images, vidéos, live & captures)",
+                  "Automatic GDPR face blur (images, videos, live & snapshots)",
+                )}
+              </label>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  name="forklift_alerts"
+                  defaultChecked={activeData.forklift_alerts ?? true}
+                />
+                {t(
+                  "Alertes de proximité homme–chariot élévateur",
+                  "Worker–forklift proximity alerts",
+                )}
+              </label>
+            </div>
+
+            <details>
+              <summary>
+                {t(
+                  "Seuils de confiance par classe (optionnel — ex. abaisser no_goggles à 0.30)",
+                  "Per-class confidence thresholds (optional — e.g. lower no_goggles to 0.30)",
+                )}
+              </summary>
+              <div className="controls-grid top-gap">
+                {CLASS_THRESHOLD_KEYS.map((cls) => (
+                  <label key={cls}>
+                    {cls}
+                    <input
+                      type="number"
+                      name={`ct_${cls}`}
+                      min="0.15"
+                      max="1"
+                      step="0.01"
+                      placeholder={String(activeData.threshold)}
+                      defaultValue={activeData.class_thresholds?.[cls] ?? ""}
+                    />
+                  </label>
+                ))}
+              </div>
+            </details>
+
+            <fieldset>
+              <legend>
+                {t(
+                  "Zones de danger (ROI) — périmètres interdits ou EPI renforcés",
+                  "Danger zones (ROI) — exclusion areas or extra PPE",
+                )}
+              </legend>
+              <div className="columns">
+                <div>
+                  <div className="controls-grid">
+                    <label>
+                      {t("Nom de la zone", "Zone name")}
+                      <input
+                        type="text"
+                        maxLength={80}
+                        placeholder={t("Ex: Zone grue", "e.g. Crane bay")}
+                        value={newZoneName}
+                        onChange={(e) => setNewZoneName(e.target.value)}
+                      />
+                    </label>
+                    <label>
+                      {t("Géométrie", "Geometry")}
+                      <select
+                        value={newZonePreset}
+                        onChange={(e) => setNewZonePreset(e.target.value)}
+                      >
+                        {Object.entries(ZONE_PRESETS).map(([k, v]) => (
+                          <option key={k} value={k}>
+                            {t(v.fr, v.en)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                  <div className="toolbar top-gap">
+                    <label className="check">
+                      <input
+                        type="checkbox"
+                        checked={newZoneAlert}
+                        onChange={(e) => setNewZoneAlert(e.target.checked)}
+                      />
+                      {t("Zone interdite (alerte entrée)", "Restricted (entry alert)")}
+                    </label>
+                  </div>
+                  <div className="toolbar top-gap">
+                    <small className="muted">
+                      {t("EPI additionnels dans cette zone :", "Extra PPE in zone:")}
+                    </small>
+                    {EQUIPMENTS.map((eq) => (
+                      <label className="check" key={eq}>
+                        <input
+                          type="checkbox"
+                          checked={newZoneReq.includes(eq)}
+                          onChange={(e) =>
+                            setNewZoneReq((prev) =>
+                              e.target.checked
+                                ? [...prev, eq]
+                                : prev.filter((item) => item !== eq),
+                            )
+                          }
+                        />
+                        {equipmentLabel(eq, t)}
+                      </label>
+                    ))}
+                  </div>
+                  <div className="toolbar top-gap">
+                    <button
+                      type="button"
+                      className="secondary"
+                      onClick={addZone}
+                    >
+                      <Plus size={14} /> {t("Ajouter la zone", "Add zone")}
+                    </button>
+                  </div>
+
+                  {zones.length > 0 && (
+                    <div className="top-gap">
+                      {zones.map((z, idx) => (
+                        <div className="row" key={`${z.name}-${idx}`}>
+                          <div>
+                            <strong>{z.name}</strong>
+                            <small className="block">
+                              {z.alert_on_entry
+                                ? t("Alerte entrée active", "Entry alert enabled")
+                                : t("Contrôle EPI renforcé", "Extra PPE enforcement")}
+                              {z.required.length > 0
+                                ? ` · +${z.required.join(", ")}`
+                                : ""}
+                            </small>
+                          </div>
+                          <button
+                            type="button"
+                            className="secondary"
+                            onClick={() =>
+                              setZones((prev) =>
+                                prev.filter((_, i) => i !== idx),
+                              )
+                            }
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <svg
+                    viewBox="0 0 100 62"
+                    style={{
+                      width: "100%",
+                      borderRadius: "8px",
+                      border: "1px solid var(--border)",
+                      background: "var(--surface-2, rgba(148,163,184,0.1))",
+                    }}
+                  >
+                    <text
+                      x="50"
+                      y="33"
+                      textAnchor="middle"
+                      fontSize="4"
+                      fill="currentColor"
+                      opacity="0.45"
+                    >
+                      {t("Aperçu cadre caméra (0..1)", "Camera frame preview (0..1)")}
+                    </text>
+                    {zones.map((z, idx) => {
+                      const pts = z.polygon
+                        .map(([x, y]) => `${(x * 100).toFixed(1)},${(y * 62).toFixed(1)}`)
+                        .join(" ");
+                      const stroke = z.alert_on_entry ? "#dc2626" : "#d97706";
+                      const fill = z.alert_on_entry
+                        ? "rgba(220,38,38,0.22)"
+                        : "rgba(217,119,6,0.20)";
+                      return (
+                        <g key={`${z.name}-${idx}`}>
+                          <polygon
+                            points={pts}
+                            fill={fill}
+                            stroke={stroke}
+                            strokeWidth="0.9"
+                          />
+                          <text
+                            x={z.polygon[0][0] * 100 + 2}
+                            y={z.polygon[0][1] * 62 + 5}
+                            fontSize="3.8"
+                            fill={stroke}
+                            fontWeight="600"
+                          >
+                            {z.name}
+                          </text>
+                        </g>
+                      );
+                    })}
+                  </svg>
+                </div>
+              </div>
+            </fieldset>
 
             <div className="toolbar">
               <button disabled={save.isPending}>
@@ -257,13 +618,19 @@ export function SafetyRulesPage({
           <input
             type="text"
             maxLength={400}
-            placeholder={t("Description (optionnelle)", "Description (optional)")}
+            placeholder={t(
+              "Description (optionnelle)",
+              "Description (optional)",
+            )}
             value={newProfileDesc}
             onChange={(e) => setNewProfileDesc(e.target.value)}
           />
           <button disabled={createProfile.isPending || !values.data}>
             <Plus size={15} />{" "}
-            {t("Sauvegarder la règle active en profil", "Save active rule as profile")}
+            {t(
+              "Sauvegarder la règle active en profil",
+              "Save active rule as profile",
+            )}
           </button>
         </form>
 
@@ -279,7 +646,8 @@ export function SafetyRulesPage({
                   <strong>{item.label}</strong>
                   <small className="block">
                     {item.description || item.required.join(", ")} ·{" "}
-                    {t("Seuil", "Threshold")} {Math.round(item.threshold * 100)}%
+                    {t("Seuil", "Threshold")}{" "}
+                    {Math.round(item.threshold * 100)}%
                   </small>
                 </div>
                 <button

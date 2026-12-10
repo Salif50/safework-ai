@@ -398,3 +398,142 @@ def test_static_image_absent_ppe_persists_incidents_for_overview_and_pdf(api_ser
     assert pdf_res.status_code == 200
     assert pdf_res.content.startswith(b"%PDF")
 
+
+def test_advanced_rules_rtsp_validation_session_history_and_active_learning(
+    api_server, tmp_path
+):
+    import io
+    import zipfile
+
+    from PIL import Image as PilImage
+
+    base = api_server["base"]
+
+    # 1. Advanced safety rules with GDPR blur, forklift alerts, class thresholds & ROI zones
+    rule_res = requests.patch(
+        f"{base}/safety-rules",
+        json={
+            "required": ["helmet", "vest"],
+            "threshold": 0.5,
+            "confirmation_seconds": 3,
+            "cooldown_seconds": 10,
+            "blur_faces": True,
+            "forklift_alerts": True,
+            "forklift_proximity_ratio": 0.4,
+            "class_thresholds": {"no_goggles": 0.3},
+            "zones": [
+                {
+                    "name": "Zone Grue",
+                    "polygon": [[0.1, 0.1], [0.5, 0.1], [0.5, 0.9], [0.1, 0.9]],
+                    "required": ["goggles"],
+                    "alert_on_entry": True,
+                }
+            ],
+        },
+        timeout=5,
+    )
+    assert rule_res.status_code == 200
+    saved = rule_res.json()
+    assert saved["blur_faces"] is True
+    assert saved["class_thresholds"]["no_goggles"] == pytest.approx(0.3)
+    assert len(saved["zones"]) == 1
+
+    # 2. RTSP URL validation rejects file:// scheme
+    orig_selected = worker.selected
+    fake_weights = tmp_path / "dummy.pt"
+    fake_weights.write_bytes(b"placeholder")
+    worker.selected = (fake_weights, "configured")
+    try:
+        bad_rtsp = requests.post(
+            f"{base}/live/sessions",
+            json={"rtsp_url": "file:///etc/passwd"},
+            timeout=5,
+        )
+        assert bad_rtsp.status_code == 422
+    finally:
+        worker.selected = orig_selected
+
+    # 3. Session History listing & Active Learning export to YOLO ZIP
+    al_session = uuid4()
+    al_inc = uuid4()
+    session_dir = api_server["storage"] / str(al_session)
+    session_dir.mkdir(parents=True, exist_ok=True)
+    PilImage.new("RGB", (320, 240), color=(120, 140, 160)).save(
+        session_dir / "original.jpg", format="JPEG"
+    )
+    with api_server["tx"]() as db:
+        db.add(
+            database.Analysis(
+                id=al_session,
+                source="image",
+                status="COMPLETED",
+                name="hard-negative.jpg",
+                model="best.pt",
+                config={"required": ["helmet", "vest"], "threshold": 0.5},
+                result={
+                    "frames": 1,
+                    "latency_ms": 14.2,
+                    "device": "cpu",
+                    "observations": {"NON_COMPLIANT": 1},
+                    "detections": [
+                        {
+                            "label": "person",
+                            "box": {"x1": 20, "y1": 20, "x2": 120, "y2": 220},
+                            "confidence": 0.91,
+                        },
+                        {
+                            "label": "no_helmet",
+                            "box": {"x1": 45, "y1": 20, "x2": 90, "y2": 55},
+                            "confidence": 0.78,
+                        },
+                    ],
+                },
+            )
+        )
+        db.add(
+            database.Incident(
+                id=al_inc,
+                analysis_id=al_session,
+                equipment="helmet",
+                status="FALSE_POSITIVE",
+                comment="Casque blanc masqué par le contre-jour",
+                evidence={"confidence": 0.78, "severity": "CRITICAL"},
+            )
+        )
+
+    history = requests.get(f"{base}/sessions?source=image&query=hard-negative", timeout=5)
+    assert history.status_code == 200
+    assert int(history.headers["X-Total-Count"]) >= 1
+    assert any(row["id"] == str(al_session) and row["incident_count"] == 1 for row in history.json())
+
+    orig_al_root = main.ACTIVE_LEARNING_ROOT
+    main.ACTIVE_LEARNING_ROOT = (tmp_path / "active_learning").resolve()
+    try:
+        summary = requests.get(f"{base}/active-learning/summary", timeout=5)
+        assert summary.status_code == 200
+        assert summary.json()["counts"]["FALSE_POSITIVE"] >= 1
+
+        exported = requests.post(
+            f"{base}/active-learning/export",
+            json={"statuses": ["FALSE_POSITIVE"]},
+            timeout=10,
+        )
+        assert exported.status_code == 201
+        export_id = exported.json()["export_id"]
+        assert exported.json()["samples"] >= 1
+
+        dl = requests.get(f"{base}/active-learning/download/{export_id}", timeout=10)
+        assert dl.status_code == 200
+        with zipfile.ZipFile(io.BytesIO(dl.content)) as zf:
+            names = set(zf.namelist())
+            assert "dataset.yaml" in names
+            assert "review_manifest.json" in names
+            assert any(n.startswith("images/train/") and n.endswith(".jpg") for n in names)
+            assert any(n.startswith("labels/train/") and n.endswith(".txt") for n in names)
+    finally:
+        main.ACTIVE_LEARNING_ROOT = orig_al_root
+
+    # Delete finished session cleanly
+    assert requests.delete(f"{base}/sessions/{al_session}", timeout=5).status_code == 204
+
+

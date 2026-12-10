@@ -1,5 +1,6 @@
-"""Associate visible protective equipment with individual detections."""
+"""Associate visible protective equipment with individual detections and spatial hazards."""
 
+import math
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -36,8 +37,28 @@ class Box:
     y2: float
 
     @property
+    def width(self) -> float:
+        return max(0.0, self.x2 - self.x1)
+
+    @property
+    def height(self) -> float:
+        return max(0.0, self.y2 - self.y1)
+
+    @property
     def area(self) -> float:
-        return max(0, self.x2 - self.x1) * max(0, self.y2 - self.y1)
+        return self.width * self.height
+
+    @property
+    def center(self) -> tuple[float, float]:
+        return ((self.x1 + self.x2) / 2.0, (self.y1 + self.y2) / 2.0)
+
+    @property
+    def feet(self) -> tuple[float, float]:
+        return ((self.x1 + self.x2) / 2.0, self.y2)
+
+    @property
+    def diagonal(self) -> float:
+        return math.hypot(self.width, self.height)
 
     def relative(self, region: tuple[float, float, float, float]) -> "Box":
         width, height = self.x2 - self.x1, self.y2 - self.y1
@@ -57,6 +78,11 @@ class Box:
             min(self.y2, other.y2),
         )
         return overlap.area / self.area if self.area else 0.0
+
+    def edge_distance(self, other: "Box") -> float:
+        dx = max(0.0, max(self.x1 - other.x2, other.x1 - self.x2))
+        dy = max(0.0, max(self.y1 - other.y2, other.y1 - self.y2))
+        return math.hypot(dx, dy)
 
 
 @dataclass(frozen=True)
@@ -80,27 +106,159 @@ class Assessment:
     state: Compliance
 
 
+@dataclass(frozen=True)
+class DangerZone:
+    """Normalized polygon [0..1, 0..1] defining an exclusion or extra-PPE area."""
+
+    name: str
+    polygon: tuple[tuple[float, float], ...]
+    required: tuple[str, ...] = ()
+    alert_on_entry: bool = False
+
+
+@dataclass(frozen=True)
+class HazardAlert:
+    kind: str  # "forklift_proximity" | "zone_intrusion"
+    person_index: int
+    track_id: int | None
+    confidence: float
+    zone: str | None = None
+    distance_ratio: float | None = None
+    detail: str = ""
+
+
 def normalize(label: str) -> str:
     clean = label.strip().casefold().replace("-", "_").replace(" ", "_")
     return ALIASES.get(clean, clean)
+
+
+def point_in_polygon(
+    x: float, y: float, polygon: tuple[tuple[float, float], ...] | list[tuple[float, float]]
+) -> bool:
+    """Ray-casting point-in-polygon check for 2D polygons with >= 3 vertices."""
+    n = len(polygon)
+    if n < 3:
+        return False
+    inside = False
+    j = n - 1
+    for i in range(n):
+        xi, yi = polygon[i]
+        xj, yj = polygon[j]
+        intersects = ((yi > y) != (yj > y)) and (
+            x < (xj - xi) * (y - yi) / ((yj - yi) or 1e-12) + xi
+        )
+        if intersects:
+            inside = not inside
+        j = i
+    return inside
+
+
+def parse_zones(raw_zones: list[dict] | tuple[DangerZone, ...] | None) -> tuple[DangerZone, ...]:
+    """Convert serialized rule zone dicts into validated DangerZone instances."""
+    if not raw_zones:
+        return ()
+    parsed: list[DangerZone] = []
+    for item in raw_zones:
+        if isinstance(item, DangerZone):
+            if len(item.polygon) >= 3:
+                parsed.append(item)
+            continue
+        if not isinstance(item, dict):
+            continue
+        pts = item.get("polygon") or []
+        if not isinstance(pts, list) or len(pts) < 3:
+            continue
+        coords: list[tuple[float, float]] = []
+        for pt in pts:
+            if isinstance(pt, (list, tuple)) and len(pt) == 2:
+                try:
+                    x, y = float(pt[0]), float(pt[1])
+                except (TypeError, ValueError):
+                    continue
+                coords.append((max(0.0, min(1.0, x)), max(0.0, min(1.0, y))))
+        if len(coords) < 3:
+            continue
+        req = tuple(
+            normalize(str(eq))
+            for eq in (item.get("required") or [])
+            if normalize(str(eq)) in REGIONS
+        )
+        parsed.append(
+            DangerZone(
+                name=str(item.get("name") or "Zone")[:80],
+                polygon=tuple(coords),
+                required=req,
+                alert_on_entry=bool(item.get("alert_on_entry", False)),
+            )
+        )
+    return tuple(parsed)
+
+
+def _person_in_zone(
+    box: Box, zone: DangerZone, frame_width: int, frame_height: int
+) -> bool:
+    if frame_width <= 0 or frame_height <= 0:
+        return False
+    fx, fy = box.feet
+    cx, cy = box.center
+    return point_in_polygon(
+        fx / frame_width, fy / frame_height, zone.polygon
+    ) or point_in_polygon(cx / frame_width, cy / frame_height, zone.polygon)
+
+
+def _threshold_for(
+    label: str, default: float, class_thresholds: dict[str, float] | None
+) -> float:
+    if not class_thresholds:
+        return default
+    norm = normalize(label)
+    if norm in class_thresholds:
+        return float(class_thresholds[norm])
+    stripped = norm.removeprefix("no_")
+    if stripped in class_thresholds:
+        return float(class_thresholds[stripped])
+    return default
 
 
 def assess(
     detections: list[Detection],
     required: tuple[str, ...] = ("helmet", "vest"),
     threshold: float = 0.5,
+    *,
+    class_thresholds: dict[str, float] | None = None,
+    zones: tuple[DangerZone, ...] = (),
+    frame_size: tuple[int, int] | None = None,
 ) -> list[Assessment]:
+    person_threshold = _threshold_for("person", threshold, class_thresholds)
     people = [
         d
         for d in detections
-        if normalize(d.label) == "person" and d.confidence >= threshold
+        if normalize(d.label) == "person" and d.confidence >= person_threshold
     ]
+
+    # Compute effective required PPE per person (global + any zone they occupy)
+    person_required: list[tuple[str, ...]] = []
+    all_required = set(required)
+    for person in people:
+        effective = list(required)
+        if zones and frame_size is not None:
+            fw, fh = frame_size
+            for zone in zones:
+                if zone.required and _person_in_zone(person.box, zone, fw, fh):
+                    for eq in zone.required:
+                        if eq not in effective:
+                            effective.append(eq)
+                            all_required.add(eq)
+        person_required.append(tuple(effective))
+
     evidence: dict[tuple[int, str], dict[EquipmentState, float]] = {}
     for item in detections:
-        present = not normalize(item.label).startswith("no_")
-        equipment = normalize(item.label).removeprefix("no_")
-        if equipment not in required or equipment not in REGIONS:
+        norm = normalize(item.label)
+        present = not norm.startswith("no_")
+        equipment = norm.removeprefix("no_")
+        if equipment not in all_required or equipment not in REGIONS:
             continue
+        item_threshold = _threshold_for(norm, threshold, class_thresholds)
         candidates = sorted(
             (
                 (
@@ -119,7 +277,7 @@ def assess(
         best, _ = plausible[0]
         contenders = [index for score, index in plausible if best - score < 0.15]
         state = EquipmentState.PRESENT if present else EquipmentState.ABSENT
-        if len(contenders) != 1 or item.confidence < threshold:
+        if len(contenders) != 1 or item.confidence < item_threshold:
             state = EquipmentState.UNCERTAIN
         for index in contenders:
             observed = evidence.setdefault((index, equipment), {})
@@ -128,7 +286,7 @@ def assess(
     assessments = []
     for index, person in enumerate(people):
         states = {}
-        for equipment in required:
+        for equipment in person_required[index]:
             observed = evidence.get((index, equipment), {})
             positive = observed.get(EquipmentState.PRESENT)
             negative = observed.get(EquipmentState.ABSENT)
@@ -150,3 +308,72 @@ def assess(
             state = Compliance.COMPLIANT
         assessments.append(Assessment(person, states, state))
     return assessments
+
+
+def detect_hazards(
+    detections: list[Detection],
+    assessments: list[Assessment],
+    *,
+    frame_size: tuple[int, int] | None = None,
+    zones: tuple[DangerZone, ...] = (),
+    forklift_alerts: bool = True,
+    forklift_proximity_ratio: float = 0.35,
+    threshold: float = 0.5,
+    class_thresholds: dict[str, float] | None = None,
+) -> list[HazardAlert]:
+    """Detect spatial hazards: worker–forklift proximity and restricted zone intrusion."""
+    alerts: list[HazardAlert] = []
+
+    if forklift_alerts and assessments:
+        forklift_threshold = _threshold_for("forklift", threshold, class_thresholds)
+        forklifts = [
+            d
+            for d in detections
+            if normalize(d.label) == "forklift" and d.confidence >= forklift_threshold
+        ]
+        for idx, assessment in enumerate(assessments, start=1):
+            pbox = assessment.person.box
+            closest_ratio: float | None = None
+            closest_conf = 0.0
+            for fk in forklifts:
+                scale = max(fk.box.diagonal, pbox.diagonal, 1.0)
+                ratio = pbox.edge_distance(fk.box) / scale
+                if ratio <= forklift_proximity_ratio and (
+                    closest_ratio is None or ratio < closest_ratio
+                ):
+                    closest_ratio = ratio
+                    closest_conf = min(assessment.person.confidence, fk.confidence)
+            if closest_ratio is not None:
+                alerts.append(
+                    HazardAlert(
+                        kind="forklift_proximity",
+                        person_index=idx,
+                        track_id=assessment.person.track_id,
+                        confidence=closest_conf,
+                        distance_ratio=round(closest_ratio, 3),
+                        detail=(
+                            f"Proximité chariot élévateur détectée "
+                            f"(distance relative {closest_ratio:.2f})."
+                        ),
+                    )
+                )
+
+    if zones and frame_size is not None and assessments:
+        fw, fh = frame_size
+        for zone in zones:
+            if not zone.alert_on_entry:
+                continue
+            for idx, assessment in enumerate(assessments, start=1):
+                if _person_in_zone(assessment.person.box, zone, fw, fh):
+                    alerts.append(
+                        HazardAlert(
+                            kind="zone_intrusion",
+                            person_index=idx,
+                            track_id=assessment.person.track_id,
+                            confidence=assessment.person.confidence,
+                            zone=zone.name,
+                            detail=f"Entrée en zone interdite : {zone.name}.",
+                        )
+                    )
+
+    return alerts

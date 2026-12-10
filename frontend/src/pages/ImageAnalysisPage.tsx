@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Maximize2, UploadCloud, X } from "lucide-react";
+import { Layers, Maximize2, UploadCloud, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, equipmentLabel, request } from "../api";
 import {
@@ -8,17 +8,23 @@ import {
   PeopleList,
   StatusBadge,
 } from "../components/Common";
-import type { AnnotationOptions, Session, Translate } from "../types";
+import type {
+  AnnotationOptions,
+  BatchImageResponse,
+  Session,
+  Translate,
+} from "../types";
 
 export function ImageAnalysisPage({ t }: { t: Translate }) {
-  const [file, choose] = useState<File>();
+  const [files, setFiles] = useState<File[]>([]);
   const [url, setUrl] = useState<string>();
   const [id, setId] = useState("");
+  const [batchIds, setBatchIds] = useState<{ id: string; name: string }[]>([]);
   const [threshold, setThreshold] = useState(0.5);
   const [imgsz, setImgsz] = useState<320 | 480 | 640 | 800 | 960>(640);
+  const [blurFaces, setBlurFaces] = useState(false);
   const [viewMode, setViewMode] = useState<"side" | "slider">("side");
   const [zoomSrc, setZoomSrc] = useState<string | null>(null);
-  const cache = useQueryClient();
   const [annotation, setAnnotation] = useState<AnnotationOptions>({
     boxes: true,
     scores: true,
@@ -26,7 +32,11 @@ export function ImageAnalysisPage({ t }: { t: Translate }) {
     tracking: false,
     equipment: true,
     compliance: true,
+    blur_faces: false,
   });
+  const cache = useQueryClient();
+
+  const primaryFile = files.length === 1 ? files[0] : undefined;
 
   const status = useQuery({
     queryKey: ["session", id],
@@ -36,34 +46,80 @@ export function ImageAnalysisPage({ t }: { t: Translate }) {
       !q.state.data || q.state.data.status === "RUNNING" ? 600 : false,
   });
 
-  const active = status.data?.status === "RUNNING";
+  const batchStatus = useQuery({
+    queryKey: ["image-batch", batchIds.map((b) => b.id).join(",")],
+    enabled: batchIds.length > 0,
+    queryFn: () =>
+      Promise.all(
+        batchIds.map((entry) => request<Session>("/sessions/" + entry.id)),
+      ),
+    refetchInterval: (q) => {
+      const list = q.state.data;
+      if (!list) return 700;
+      return list.some((s) => s.status === "RUNNING") ? 700 : false;
+    },
+  });
+
+  const batchRunning =
+    batchStatus.data?.some((s) => s.status === "RUNNING") ?? false;
+  const active = status.data?.status === "RUNNING" || batchRunning;
 
   useEffect(() => {
-    if (!file) {
+    if (!primaryFile) {
       setUrl(undefined);
       return;
     }
-    const next = URL.createObjectURL(file);
+    const next = URL.createObjectURL(primaryFile);
     setUrl(next);
     return () => URL.revokeObjectURL(next);
-  }, [file]);
+  }, [primaryFile]);
 
   const start = useMutation({
-    mutationFn: () => {
-      if (!file) {
-        throw new Error(t("Sélectionnez une image.", "Select an image."));
+    mutationFn: async () => {
+      if (files.length === 0) {
+        throw new Error(
+          t("Sélectionnez au moins une image.", "Select at least one image."),
+        );
+      }
+      const annPayload = { ...annotation, blur_faces: blurFaces };
+      if (files.length === 1) {
+        const body = new FormData();
+        body.set("file", files[0]);
+        body.set("threshold", String(threshold));
+        body.set("imgsz", String(imgsz));
+        body.set("blur_faces", String(blurFaces));
+        body.set("annotation", JSON.stringify(annPayload));
+        const res = await request<{ id: string }>("/analysis/images", {
+          method: "POST",
+          body,
+        });
+        return { mode: "single" as const, id: res.id };
       }
       const body = new FormData();
-      body.set("file", file);
+      for (const f of files.slice(0, 20)) {
+        body.append("files", f);
+      }
       body.set("threshold", String(threshold));
       body.set("imgsz", String(imgsz));
-      body.set("annotation", JSON.stringify(annotation));
-      return request<{ id: string }>("/analysis/images", {
+      body.set("blur_faces", String(blurFaces));
+      body.set("annotation", JSON.stringify(annPayload));
+      const res = await request<BatchImageResponse>("/analysis/images/batch", {
         method: "POST",
         body,
       });
+      return { mode: "batch" as const, sessions: res.sessions };
     },
-    onSuccess: (value) => setId(value.id),
+    onSuccess: (value) => {
+      if (value.mode === "single") {
+        setBatchIds([]);
+        setId(value.id);
+      } else {
+        setBatchIds(
+          value.sessions.map((s) => ({ id: s.id, name: s.name })),
+        );
+        setId(value.sessions[0]?.id ?? "");
+      }
+    },
   });
 
   const output = status.data?.result;
@@ -71,13 +127,16 @@ export function ImageAnalysisPage({ t }: { t: Translate }) {
   const imageIncidents = status.data?.incidents ?? [];
 
   useEffect(() => {
-    if (!done) return;
+    if (!done && !(batchIds.length > 0 && !batchRunning && batchStatus.data)) {
+      return;
+    }
     void cache.invalidateQueries({ queryKey: ["overview"] });
     void cache.invalidateQueries({ queryKey: ["incident-stats"] });
     void cache.invalidateQueries({ queryKey: ["incidents"] });
     void cache.invalidateQueries({ queryKey: ["notifications"] });
     void cache.invalidateQueries({ queryKey: ["analytics-sessions"] });
-  }, [cache, done, id]);
+    void cache.invalidateQueries({ queryKey: ["sessions-history"] });
+  }, [batchIds.length, batchRunning, batchStatus.data, cache, done, id]);
 
   const resultUrl = `${api}/analysis/images/${id}/result`;
   const issue =
@@ -89,6 +148,11 @@ export function ImageAnalysisPage({ t }: { t: Translate }) {
     0,
   );
 
+  function selectFiles(list: FileList | null) {
+    if (!list || list.length === 0) return;
+    setFiles(Array.from(list).slice(0, 20));
+  }
+
   return (
     <>
       <section className="panel toolbar">
@@ -97,28 +161,39 @@ export function ImageAnalysisPage({ t }: { t: Translate }) {
           onDragOver={(event) => event.preventDefault()}
           onDrop={(event) => {
             event.preventDefault();
-            if (!active) choose(event.dataTransfer.files[0]);
+            if (!active) selectFiles(event.dataTransfer.files);
           }}
         >
           <UploadCloud size={22} />
-          {file?.name ??
-            t(
-              "Sélectionnez ou déposez une image (JPG, PNG, WEBP)",
-              "Select or drop an image (JPG, PNG, WEBP)",
-            )}
+          {files.length === 1
+            ? files[0].name
+            : files.length > 1
+              ? `${files.length} ${t("images sélectionnées (lot)", "images selected (batch)")}`
+              : t(
+                  "Sélectionnez ou déposez 1 à 20 images (JPG, PNG, WEBP)",
+                  "Select or drop 1 to 20 images (JPG, PNG, WEBP)",
+                )}
           <input
             type="file"
-            onChange={(event) => choose(event.target.files?.[0])}
+            multiple
+            onChange={(event) => selectFiles(event.target.files)}
             disabled={active}
             accept=".jpg,.jpeg,.png,.webp"
           />
         </label>
 
         <button
-          disabled={start.isPending || active || !file}
+          disabled={start.isPending || active || files.length === 0}
           onClick={() => start.mutate()}
         >
-          {t("Analyser l’image", "Analyze image")}
+          {files.length > 1 ? (
+            <>
+              <Layers size={15} />{" "}
+              {t(`Analyser le lot (${files.length})`, `Analyze batch (${files.length})`)}
+            </>
+          ) : (
+            t("Analyser l’image", "Analyze image")
+          )}
         </button>
 
         {done && url && (
@@ -141,7 +216,7 @@ export function ImageAnalysisPage({ t }: { t: Translate }) {
 
       <details className="panel">
         <summary>
-          {t("Paramètres d’inférence et d’affichage", "Inference & display options")}
+          {t("Paramètres d’inférence, RGPD et affichage", "Inference, GDPR & display options")}
         </summary>
         <div className="controls-grid">
           <label>
@@ -172,6 +247,15 @@ export function ImageAnalysisPage({ t }: { t: Translate }) {
               ))}
             </select>
           </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={blurFaces}
+              disabled={active}
+              onChange={(e) => setBlurFaces(e.target.checked)}
+            />
+            {t("Flouter les visages (RGPD)", "Blur faces (GDPR)")}
+          </label>
         </div>
         <div className="toolbar top-gap">
           {Object.entries({
@@ -186,7 +270,7 @@ export function ImageAnalysisPage({ t }: { t: Translate }) {
               <label className="check" key={option}>
                 <input
                   type="checkbox"
-                  checked={annotation[option]}
+                  checked={Boolean(annotation[option])}
                   disabled={active}
                   onChange={(event) =>
                     setAnnotation({
@@ -203,6 +287,45 @@ export function ImageAnalysisPage({ t }: { t: Translate }) {
       </details>
 
       {issue && <Message error>{issue}</Message>}
+
+      {batchStatus.data && batchStatus.data.length > 0 && (
+        <section className="panel">
+          <div className="panel-head">
+            <h2>
+              {t("Résultats du lot", "Batch results")} (
+              {batchStatus.data.filter((s) => s.status === "COMPLETED").length}/
+              {batchStatus.data.length})
+            </h2>
+          </div>
+          {batchStatus.data.map((item) => {
+            const incCount = item.incidents?.length ?? 0;
+            return (
+              <div className="row" key={item.id}>
+                <div>
+                  <strong>{item.name}</strong>
+                  <small className="block">
+                    {t("Personnes", "People")}: {item.result?.people?.length ?? 0}{" "}
+                    · {t("Incidents", "Incidents")}:{" "}
+                    <b className={incCount > 0 ? "bad-text" : undefined}>
+                      {incCount}
+                    </b>
+                  </small>
+                </div>
+                <div className="toolbar">
+                  <StatusBadge status={item.status} />
+                  <button
+                    type="button"
+                    className={id === item.id ? "" : "secondary"}
+                    onClick={() => setId(item.id)}
+                  >
+                    {t("Afficher", "Inspect")}
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </section>
+      )}
 
       {done && viewMode === "slider" && url ? (
         <section className="panel">
@@ -232,7 +355,12 @@ export function ImageAnalysisPage({ t }: { t: Translate }) {
               <img src={url} alt="Original" />
             ) : (
               <div className="empty">
-                {t("Aucune image sélectionnée", "No image selected")}
+                {files.length > 1
+                  ? t(
+                      "Mode lot actif : sélectionnez une image ci-dessus pour voir son résultat annoté",
+                      "Batch mode active: select an image above to view its annotated result",
+                    )
+                  : t("Aucune image sélectionnée", "No image selected")}
               </div>
             )}
           </section>
@@ -278,7 +406,9 @@ export function ImageAnalysisPage({ t }: { t: Translate }) {
             </article>
             <article className="panel metric">
               <span>{t("Incidents enregistrés", "Recorded incidents")}</span>
-              <strong className={imageIncidents.length > 0 ? "bad-text" : undefined}>
+              <strong
+                className={imageIncidents.length > 0 ? "bad-text" : undefined}
+              >
                 {imageIncidents.length}
               </strong>
             </article>
@@ -333,8 +463,8 @@ export function ImageAnalysisPage({ t }: { t: Translate }) {
             <h2>{t("Conformité par personne", "Compliance per person")}</h2>
             <p className="muted note">
               {t(
-                "Observation ponctuelle sur image statique (sans suivi temporel). Les absences explicitement détectées (ABSENT) sont enregistrées comme incidents ponctuels ; un équipement non détecté reste marqué NOT_VISIBLE / indéterminé.",
-                "Point-in-time observation on a static image (no temporal tracking). Explicitly detected absences (ABSENT) are recorded as point-in-time incidents; undetected equipment remains marked NOT_VISIBLE / indeterminate.",
+                "Observation ponctuelle sur image statique (sans suivi temporel). Les absences explicitement détectées (ABSENT) et alertes spatiales sont enregistrées comme incidents ponctuels ; un équipement non détecté reste marqué NOT_VISIBLE / indéterminé.",
+                "Point-in-time observation on a static image (no temporal tracking). Explicitly detected absences (ABSENT) and spatial hazards are recorded as point-in-time incidents; undetected equipment remains marked NOT_VISIBLE / indeterminate.",
               )}
             </p>
             <PeopleList people={output?.people} t={t} />

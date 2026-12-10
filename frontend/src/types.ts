@@ -56,12 +56,20 @@ export type Result = {
   device?: string;
   imgsz?: number;
   frame_skip?: number;
+  blur_faces?: boolean;
   observations?: Observations;
   equipment_counts?: Record<string, number>;
   tracked_people?: number;
   error?: string;
   people?: Person[];
   detections?: Detection[];
+  hazards?: {
+    kind: string;
+    zone?: string | null;
+    person_index?: number;
+    confidence?: number;
+    detail?: string;
+  }[];
 };
 
 export type IncidentEvidence = {
@@ -111,6 +119,41 @@ export type Session = {
   result: Result;
   progress: Result | null;
   incidents?: Incident[];
+  incident_count?: number;
+  has_media?: boolean;
+};
+
+export type BatchImageResponse = {
+  batch_id: string;
+  count: number;
+  sessions: { id: string; status: string; name: string }[];
+};
+
+export type ZoneConfig = {
+  name: string;
+  polygon: [number, number][];
+  required: string[];
+  alert_on_entry: boolean;
+};
+
+export type ActiveLearningExportItem = {
+  export_id: string;
+  created_at: string;
+  samples: number;
+  false_positives: number;
+  confirmed_or_resolved: number;
+  zip_available: boolean;
+  zip_bytes: number;
+};
+
+export type ActiveLearningSummary = {
+  counts: {
+    FALSE_POSITIVE: number;
+    RESOLVED: number;
+    ACKNOWLEDGED: number;
+    OPEN: number;
+  };
+  exports: ActiveLearningExportItem[];
 };
 
 export type SessionMetric = {
@@ -171,6 +214,11 @@ export type Rule = {
   confirmation_seconds: number;
   cooldown_seconds: number;
   severity: Record<string, SeverityLevel>;
+  blur_faces?: boolean;
+  forklift_alerts?: boolean;
+  forklift_proximity_ratio?: number;
+  class_thresholds?: Record<string, number>;
+  zones?: ZoneConfig[];
 };
 
 export type SafetyProfileEntry = Rule & {
@@ -187,6 +235,7 @@ export type AnnotationOptions = {
   tracking: boolean;
   equipment: boolean;
   compliance: boolean;
+  blur_faces?: boolean;
 };
 
 export type BenchmarkResult = {
