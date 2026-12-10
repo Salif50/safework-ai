@@ -1,11 +1,24 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, Eye, Trash2, X } from "lucide-react";
 import { useState } from "react";
-import { api, equipmentLabel, request, requestWithTotal } from "../api";
+import {
+  api,
+  equipmentLabel,
+  observationLabel,
+  request,
+  requestWithTotal,
+} from "../api";
+import { AnalysisBriefing } from "../components/AnalysisBriefing";
 import { Message, PeopleList, StatusBadge } from "../components/Common";
 import type { Session, Translate } from "../types";
 
-export function HistoryPage({ t }: { t: Translate }) {
+export function HistoryPage({
+  t,
+  language,
+}: {
+  t: Translate;
+  language: string;
+}) {
   const [source, setSource] = useState("");
   const [status, setStatus] = useState("");
   const [search, setSearch] = useState("");
@@ -95,7 +108,7 @@ export function HistoryPage({ t }: { t: Translate }) {
               {["COMPLETED", "STOPPED", "RUNNING", "CANCELLED", "FAILED"].map(
                 (st) => (
                   <option key={st} value={st}>
-                    {st}
+                    {observationLabel(st, t)}
                   </option>
                 ),
               )}
@@ -167,7 +180,7 @@ export function HistoryPage({ t }: { t: Translate }) {
                         : "—"}
                     </td>
                     <td>
-                      <StatusBadge status={item.status} />
+                      <StatusBadge status={item.status} t={t} />
                     </td>
                     <td>
                       <div className="toolbar">
@@ -181,7 +194,7 @@ export function HistoryPage({ t }: { t: Translate }) {
                         </button>
                         <a
                           className="button secondary"
-                          href={`${api}/reports/sessions/${item.id}?format=pdf`}
+                          href={`${api}/reports/sessions/${item.id}?format=pdf&lang=${language}`}
                           download={`safework-${item.id.slice(0, 8)}.pdf`}
                           title="PDF"
                         >
@@ -249,6 +262,17 @@ export function HistoryPage({ t }: { t: Translate }) {
             </button>
           </div>
 
+          <div className="top-gap">
+            <AnalysisBriefing
+              source={detail.data.source}
+              status={detail.data.status}
+              result={detail.data.result}
+              incidents={detail.data.incidents}
+              language={language}
+              t={t}
+            />
+          </div>
+
           <div className="columns top-gap">
             <div className="media">
               {detail.data.source === "image" &&
@@ -296,9 +320,9 @@ export function HistoryPage({ t }: { t: Translate }) {
                     </div>
                     <div className="toolbar">
                       {inc.evidence?.severity && (
-                        <StatusBadge status={inc.evidence.severity} />
+                        <StatusBadge status={inc.evidence.severity} t={t} />
                       )}
-                      <StatusBadge status={inc.status} />
+                      <StatusBadge status={inc.status} t={t} />
                     </div>
                   </div>
                 ))
@@ -314,7 +338,7 @@ export function HistoryPage({ t }: { t: Translate }) {
                   <a
                     className="button secondary"
                     key={format}
-                    href={`${api}/reports/sessions/${detail.data!.id}?format=${format}`}
+                    href={`${api}/reports/sessions/${detail.data!.id}?format=${format}&lang=${language}`}
                     download={`safework-${detail.data!.id.slice(0, 8)}.${format}`}
                   >
                     <Download size={14} /> {format.toUpperCase()}

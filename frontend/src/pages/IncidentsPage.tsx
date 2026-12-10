@@ -12,7 +12,13 @@ import {
 import { Message, StatusBadge } from "../components/Common";
 import type { Incident, Translate } from "../types";
 
-export function IncidentsPage({ t }: { t: Translate }) {
+export function IncidentsPage({
+  t,
+  language,
+}: {
+  t: Translate;
+  language: string;
+}) {
   const [status, setStatus] = useState("");
   const [equipment, setEquipment] = useState("");
   const [order, setOrder] = useState<"newest" | "oldest">("newest");
@@ -151,7 +157,7 @@ export function IncidentsPage({ t }: { t: Translate }) {
             </a>
             <a
               className="button secondary"
-              href={`${api}/reports/incidents?format=pdf`}
+              href={`${api}/reports/incidents?format=pdf&lang=${language}`}
               download="incidents.pdf"
             >
               <Download size={14} /> PDF
@@ -196,9 +202,9 @@ export function IncidentsPage({ t }: { t: Translate }) {
                 <div className="toolbar">
                   <b>{equipmentLabel(item.equipment, t)}</b>
                   {item.evidence?.severity && (
-                    <StatusBadge status={item.evidence.severity} />
+                    <StatusBadge status={item.evidence.severity} t={t} />
                   )}
-                  <StatusBadge status={item.status} />
+                  <StatusBadge status={item.status} t={t} />
                 </div>
                 <small>
                   {new Date(item.created_at).toLocaleString()}
@@ -299,12 +305,13 @@ export function IncidentsPage({ t }: { t: Translate }) {
               </div>
               <div className="row">
                 <span>{t("Statut", "Status")}</span>
-                <StatusBadge status={detail.data.status} />
+                <StatusBadge status={detail.data.status} t={t} />
               </div>
               <div className="row">
                 <span>{t("Sévérité", "Severity")}</span>
                 <StatusBadge
                   status={detail.data.evidence?.severity ?? "WARNING"}
+                  t={t}
                 />
               </div>
               <div className="row">

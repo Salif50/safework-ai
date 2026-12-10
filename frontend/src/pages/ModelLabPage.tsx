@@ -190,7 +190,7 @@ export function ModelLabPage({
           <h2>{t("Modèle actif", "Active model")}</h2>
           {active && (
             <div className="toolbar">
-              <StatusBadge status={active.stage} />
+              <StatusBadge status={active.stage} t={t} />
               <button
                 className="secondary"
                 disabled={benchmark.isPending}
@@ -310,7 +310,7 @@ export function ModelLabPage({
                         )}
                       </td>
                       <td>
-                        <StatusBadge status={item.stage} />
+                        <StatusBadge status={item.stage} t={t} />
                       </td>
                       <td>{formatBytes(item.bytes)}</td>
                       <td>{map50 != null ? map50.toFixed(3) : "—"}</td>
@@ -390,6 +390,7 @@ export function ModelLabPage({
                       ? "evaluated"
                       : "provisional"
                 }
+                t={t}
               />
               <span>
                 {inspected.epochs_completed} epochs ·{" "}
@@ -571,7 +572,7 @@ export function ModelLabPage({
                   </small>
                 </div>
                 <div className="toolbar">
-                  <StatusBadge status={job.status} />
+                  <StatusBadge status={job.status} t={t} />
                   {job.status === "RUNNING" && (
                     <button
                       className="secondary"

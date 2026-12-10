@@ -259,8 +259,82 @@ def _brand_logo():
     return logo
 
 
+_EQUIPMENT_NAMES: dict[str, dict[str, str]] = {
+    "helmet": {"fr": "Casque", "en": "Helmet"},
+    "vest": {"fr": "Gilet haute visibilité", "en": "Safety vest"},
+    "gloves": {"fr": "Gants", "en": "Gloves"},
+    "goggles": {"fr": "Lunettes", "en": "Safety goggles"},
+    "mask": {"fr": "Masque", "en": "Mask"},
+    "boots": {"fr": "Chaussures de sécurité", "en": "Safety boots"},
+    "forklift_proximity": {
+        "fr": "Proximité chariot élévateur",
+        "en": "Forklift proximity",
+    },
+    "zone_intrusion": {
+        "fr": "Intrusion zone dangereuse",
+        "en": "Danger zone intrusion",
+    },
+}
+
+
+def _eq_label(name: str, lang: str) -> str:
+    return _EQUIPMENT_NAMES.get(name, {}).get(lang, name)
+
+
+def _session_verdict(details: dict, lang: str) -> str:
+    """Compute a concise, human-readable bilingual HSE verdict for PDF reports."""
+    incidents = details.get("incidents", [])
+    people = details.get("result", {}).get("people", [])
+    if details.get("status") == "FAILED":
+        return (
+            "Verdict : Échec de l’analyse."
+            if lang == "fr"
+            else "Verdict: Analysis failed."
+        )
+    if incidents:
+        counts: dict[str, int] = {}
+        for item in incidents:
+            key = item.get("equipment", "unknown")
+            counts[key] = counts.get(key, 0) + 1
+        summary = ", ".join(
+            f"{count}x {_eq_label(eq, lang)}" for eq, count in counts.items()
+        )
+        if lang == "fr":
+            return (
+                f"Verdict : Non-conformité détectée ({len(incidents)} incident(s) : "
+                f"{summary}). Action corrective HSE recommandée."
+            )
+        return (
+            f"Verdict: Non-compliance detected ({len(incidents)} incident(s): "
+            f"{summary}). Corrective HSE action recommended."
+        )
+    if not people:
+        return (
+            "Verdict : Aucune personne détectée sur la scène analysée."
+            if lang == "fr"
+            else "Verdict: No workers detected in the analyzed scene."
+        )
+    compliant = sum(1 for p in people if p.get("state") == "COMPLIANT")
+    if compliant == len(people):
+        return (
+            f"Verdict : Conforme — {compliant} travailleur(s) entièrement équipé(s)."
+            if lang == "fr"
+            else f"Verdict: Compliant — {compliant} worker(s) fully equipped."
+        )
+    return (
+        f"Verdict : Conformité partielle — {compliant}/{len(people)} travailleur(s) confirmé(s), "
+        "vérification visuelle recommandée pour les équipements non visibles."
+        if lang == "fr"
+        else f"Verdict: Partial compliance — {compliant}/{len(people)} worker(s) confirmed, "
+        "visual verification recommended for non-visible PPE."
+    )
+
+
 @router.get("/reports/incidents")
-def export_incidents(format: Literal["csv", "pdf", "json"] = "csv"):
+def export_incidents(
+    format: Literal["csv", "pdf", "json"] = "csv",
+    lang: Literal["fr", "en"] = "fr",
+):
     with db_transaction() as db:
         entries = db.scalars(
             select(Incident)
@@ -275,25 +349,46 @@ def export_incidents(format: Literal["csv", "pdf", "json"] = "csv"):
 
         buffer = io.BytesIO()
         styles = getSampleStyleSheet()
+        is_fr = lang == "fr"
         content = [
             _brand_logo(),
-            Paragraph("SafeWork AI — Rapport consolidé des incidents", styles["Title"]),
             Paragraph(
-                escape(f"Généré le {now().strftime('%d/%m/%Y à %H:%M UTC')}"),
+                "SafeWork AI — Rapport consolidé des incidents"
+                if is_fr
+                else "SafeWork AI — Consolidated Incident Report",
+                styles["Title"],
+            ),
+            Paragraph(
+                escape(
+                    f"Généré le {now().strftime('%d/%m/%Y à %H:%M UTC')}"
+                    if is_fr
+                    else f"Generated on {now().strftime('%Y-%m-%d at %H:%M UTC')}"
+                ),
                 styles["BodyText"],
             ),
             Paragraph(
-                escape(f"Nombre total d’incidents actifs : {len(entries)}"),
+                escape(
+                    f"Nombre total d’incidents actifs : {len(entries)}"
+                    if is_fr
+                    else f"Total active incidents: {len(entries)}"
+                ),
                 styles["BodyText"],
             ),
             Paragraph(
-                "Ce document constitue une aide à la décision et ne remplace pas un contrôle réglementaire certifié.",
+                "Ce document constitue une aide à la décision et ne remplace pas un contrôle réglementaire certifié."
+                if is_fr
+                else "This report is a decision-support aid and does not replace certified regulatory inspection.",
                 styles["Italic"],
             ),
             Spacer(1, 12),
         ]
         if not entries:
-            content.append(Paragraph("Aucun incident enregistré.", styles["BodyText"]))
+            content.append(
+                Paragraph(
+                    "Aucun incident enregistré." if is_fr else "No recorded incidents.",
+                    styles["BodyText"],
+                )
+            )
         for entry in entries:
             ts = entry.evidence.get("timestamp")
             conf = entry.evidence.get("confidence")
@@ -301,14 +396,21 @@ def export_incidents(format: Literal["csv", "pdf", "json"] = "csv"):
             ts_str = f"{ts:.2f} s" if isinstance(ts, (int, float)) else "—"
             conf_str = f"{conf:.0%}" if isinstance(conf, (int, float)) else "—"
             line = (
-                f"[{entry.status}] {entry.equipment.upper()} ({sev}) · "
+                f"[{entry.status}] {_eq_label(entry.equipment, lang)} ({sev}) · "
                 f"{entry.created_at.strftime('%Y-%m-%d %H:%M UTC')} · t={ts_str} · conf={conf_str}"
             )
             if entry.comment:
-                line += f" · Note : {entry.comment}"
+                note_prefix = "Note" if is_fr else "Comment"
+                line += f" · {note_prefix} : {entry.comment}"
             content.append(Paragraph(escape(line), styles["BodyText"]))
         SimpleDocTemplate(
-            buffer, title="Rapport des incidents SafeWork AI", author="SafeWork AI"
+            buffer,
+            title=(
+                "Rapport des incidents SafeWork AI"
+                if is_fr
+                else "SafeWork AI Incident Report"
+            ),
+            author="SafeWork AI",
         ).build(content)
         return Response(
             buffer.getvalue(),
@@ -353,7 +455,11 @@ def export_incidents(format: Literal["csv", "pdf", "json"] = "csv"):
 
 
 @router.get("/reports/sessions/{identifier}")
-def report(identifier: UUID, format: Literal["json", "csv", "pdf"] = "pdf"):
+def report(
+    identifier: UUID,
+    format: Literal["json", "csv", "pdf"] = "pdf",
+    lang: Literal["fr", "en"] = "fr",
+):
     details = session_details(identifier)
     if format == "json":
         return details
@@ -395,42 +501,65 @@ def report(identifier: UUID, format: Literal["json", "csv", "pdf"] = "pdf"):
 
     buffer = io.BytesIO()
     styles = getSampleStyleSheet()
-    labels = {
-        "COMPLIANT": "Conformes",
-        "NON_COMPLIANT": "Non conformes",
-        "UNKNOWN": "Indéterminées",
-        "PENDING": "En vérification",
-    }
+    is_fr = lang == "fr"
+    labels = (
+        {
+            "COMPLIANT": "Conformes",
+            "NON_COMPLIANT": "Non conformes",
+            "UNKNOWN": "Indéterminées",
+            "PENDING": "En vérification",
+        }
+        if is_fr
+        else {
+            "COMPLIANT": "Compliant",
+            "NON_COMPLIANT": "Non-compliant",
+            "UNKNOWN": "Indeterminate",
+            "PENDING": "Pending verification",
+        }
+    )
     observations = details["result"].get("observations", {})
     settings = details["config"]
-    required = ", ".join(settings.get("required", [])) or "aucun"
-    observations_text = (
-        ", ".join(
-            f"{labels.get(key, key)} {value}" for key, value in observations.items()
-        )
-        or "aucune"
+    required_list = [_eq_label(eq, lang) for eq in settings.get("required", [])]
+    required = ", ".join(required_list) or ("aucun" if is_fr else "none")
+    observations_text = ", ".join(
+        f"{labels.get(key, key)} {value}" for key, value in observations.items()
+    ) or ("aucune" if is_fr else "none")
+    verdict = _session_verdict(details, lang)
+    point_in_time = "observation ponctuelle" if is_fr else "point-in-time observation"
+    lines = (
+        [
+            f"Rapport {identifier}",
+            f"Généré le {now().strftime('%d/%m/%Y à %H:%M UTC')}",
+            verdict,
+            f"Source : {details['source']} | {details['name']}",
+            f"Modèle : {details['model']}",
+            f"Règles appliquées : {required}. Seuil {settings.get('threshold', 0.5):.0%}. Confirmation {settings.get('confirmation_seconds', 3):g} s.",
+            f"Statut : {details['status']}",
+            f"Observations : {observations_text}.",
+            "Les résultats constituent une aide à la décision et ne constituent pas une certification réglementaire. Un EPI non observé reste indéterminé.",
+        ]
+        if is_fr
+        else [
+            f"Report {identifier}",
+            f"Generated on {now().strftime('%Y-%m-%d at %H:%M UTC')}",
+            verdict,
+            f"Source: {details['source']} | {details['name']}",
+            f"Model: {details['model']}",
+            f"Applied rules: {required}. Threshold {settings.get('threshold', 0.5):.0%}. Confirmation {settings.get('confirmation_seconds', 3):g} s.",
+            f"Status: {details['status']}",
+            f"Observations: {observations_text}.",
+            "Results are a decision-support aid and do not constitute certified regulatory compliance. Unobserved PPE remains indeterminate.",
+        ]
     )
-    lines = [
-        f"Rapport {identifier}",
-        f"Généré le {now().strftime('%d/%m/%Y à %H:%M UTC')}",
-        f"Source {details['source']} | {details['name']}",
-        f"Modèle {details['model']}",
-        f"Règles appliquées : {required}. Seuil {settings.get('threshold', 0.5):.0%}. Confirmation {settings.get('confirmation_seconds', 3):g} s.",
-        f"Statut {details['status']}",
-        f"Observations : {observations_text}.",
-        "Les résultats constituent une aide à la décision et ne constituent pas une certification réglementaire. Un EPI non observé reste indéterminé.",
-        *(
-            (
-                f"{item['equipment']} ({item['evidence'].get('severity', 'WARNING')}) | {item['status']} | "
-                + (
-                    f"{item['evidence']['timestamp']:.2f} s"
-                    if isinstance(item["evidence"].get("timestamp"), (int, float))
-                    else "observation ponctuelle"
-                )
-            )
-            for item in details["incidents"]
-        ),
-    ]
+    lines.extend(
+        f"{_eq_label(item['equipment'], lang)} ({item['evidence'].get('severity', 'WARNING')}) | {item['status']} | "
+        + (
+            f"{item['evidence']['timestamp']:.2f} s"
+            if isinstance(item["evidence"].get("timestamp"), (int, float))
+            else point_in_time
+        )
+        for item in details["incidents"]
+    )
     content = [_brand_logo(), Paragraph("SafeWork AI", styles["Title"])]
     content.extend(Paragraph(escape(line), styles["BodyText"]) for line in lines)
     folder = storage_dir() / str(identifier)
@@ -443,9 +572,22 @@ def report(identifier: UUID, format: Literal["json", "csv", "pdf"] = "pdf"):
             asset.imageHeight * scale,
         )
         content.extend(
-            [Spacer(1, 12), Paragraph("Capture annotée", styles["Heading3"]), asset]
+            [
+                Spacer(1, 12),
+                Paragraph(
+                    "Capture annotée" if is_fr else "Annotated capture",
+                    styles["Heading3"],
+                ),
+                asset,
+            ]
         )
     SimpleDocTemplate(
-        buffer, title="Rapport d’analyse SafeWork AI", author="SafeWork AI"
+        buffer,
+        title=(
+            "Rapport d’analyse SafeWork AI"
+            if is_fr
+            else "SafeWork AI Analysis Report"
+        ),
+        author="SafeWork AI",
     ).build(content)
     return Response(buffer.getvalue(), media_type="application/pdf")

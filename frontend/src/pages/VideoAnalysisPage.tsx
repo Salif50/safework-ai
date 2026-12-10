@@ -7,14 +7,17 @@ import {
   formatDuration,
   request,
 } from "../api";
+import { AnalysisBriefing } from "../components/AnalysisBriefing";
 import { Message, PeopleList, StatusBadge } from "../components/Common";
 import type { Session, ToastMessage, Translate } from "../types";
 
 export function VideoAnalysisPage({
   t,
+  language,
   pushToast,
 }: {
   t: Translate;
+  language: string;
   pushToast: (toast: Omit<ToastMessage, "id">) => void;
 }) {
   const [file, choose] = useState<File>();
@@ -214,10 +217,21 @@ export function VideoAnalysisPage({
       {issue && <Message error>{issue}</Message>}
 
       {status.data && (
+        <AnalysisBriefing
+          source="video"
+          status={status.data.status}
+          result={output}
+          incidents={status.data.incidents}
+          language={language}
+          t={t}
+        />
+      )}
+
+      {status.data && (
         <section className="panel">
           <div className="panel-head">
             <div className="toolbar">
-              <StatusBadge status={status.data.status} />
+              <StatusBadge status={status.data.status} t={t} />
               <span>
                 {output?.frames ?? 0}
                 {output?.total_frames ? ` / ${output.total_frames}` : ""}{" "}
@@ -301,7 +315,7 @@ export function VideoAnalysisPage({
                       </small>
                     </div>
                     <div className="toolbar">
-                      <StatusBadge status={item.status} />
+                      <StatusBadge status={item.status} t={t} />
                       <button
                         className="secondary"
                         onClick={() => {
@@ -338,7 +352,7 @@ export function VideoAnalysisPage({
                 <a
                   className="button secondary"
                   key={format}
-                  href={`${api}/reports/sessions/${id}?format=${format}`}
+                  href={`${api}/reports/sessions/${id}?format=${format}&lang=${language}`}
                   download={`safework-${id.slice(0, 8)}.${format}`}
                 >
                   {t("Rapport", "Report")} {format.toUpperCase()}

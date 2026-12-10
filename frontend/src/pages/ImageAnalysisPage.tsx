@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Layers, Maximize2, UploadCloud, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, equipmentLabel, request } from "../api";
+import { AnalysisBriefing } from "../components/AnalysisBriefing";
 import {
   BeforeAfterSlider,
   Message,
@@ -15,7 +16,13 @@ import type {
   Translate,
 } from "../types";
 
-export function ImageAnalysisPage({ t }: { t: Translate }) {
+export function ImageAnalysisPage({
+  t,
+  language,
+}: {
+  t: Translate;
+  language: string;
+}) {
   const [files, setFiles] = useState<File[]>([]);
   const [url, setUrl] = useState<string>();
   const [id, setId] = useState("");
@@ -288,6 +295,17 @@ export function ImageAnalysisPage({ t }: { t: Translate }) {
 
       {issue && <Message error>{issue}</Message>}
 
+      {(active || done || status.data?.status === "FAILED") && (
+        <AnalysisBriefing
+          source="image"
+          status={status.data?.status ?? (active ? "RUNNING" : undefined)}
+          result={output}
+          incidents={imageIncidents}
+          language={language}
+          t={t}
+        />
+      )}
+
       {batchStatus.data && batchStatus.data.length > 0 && (
         <section className="panel">
           <div className="panel-head">
@@ -312,7 +330,7 @@ export function ImageAnalysisPage({ t }: { t: Translate }) {
                   </small>
                 </div>
                 <div className="toolbar">
-                  <StatusBadge status={item.status} />
+                  <StatusBadge status={item.status} t={t} />
                   <button
                     type="button"
                     className={id === item.id ? "" : "secondary"}
@@ -450,9 +468,9 @@ export function ImageAnalysisPage({ t }: { t: Translate }) {
                   </div>
                   <div className="toolbar">
                     {item.evidence?.severity && (
-                      <StatusBadge status={item.evidence.severity} />
+                      <StatusBadge status={item.evidence.severity} t={t} />
                     )}
-                    <StatusBadge status={item.status} />
+                    <StatusBadge status={item.status} t={t} />
                   </div>
                 </div>
               ))}
@@ -491,7 +509,7 @@ export function ImageAnalysisPage({ t }: { t: Translate }) {
                 <a
                   className="button secondary"
                   key={format}
-                  href={`${api}/reports/sessions/${id}?format=${format}`}
+                  href={`${api}/reports/sessions/${id}?format=${format}&lang=${language}`}
                   download={`safework-${id.slice(0, 8)}.${format}`}
                 >
                   {format.toUpperCase()}

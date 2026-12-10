@@ -533,7 +533,47 @@ def test_advanced_rules_rtsp_validation_session_history_and_active_learning(
     finally:
         main.ACTIVE_LEARNING_ROOT = orig_al_root
 
+    # Bilingual PDF reports (FR & EN)
+    pdf_fr = requests.get(
+        f"{base}/reports/sessions/{al_session}?format=pdf&lang=fr", timeout=5
+    )
+    assert pdf_fr.status_code == 200
+    assert pdf_fr.content.startswith(b"%PDF")
+    pdf_en = requests.get(
+        f"{base}/reports/sessions/{al_session}?format=pdf&lang=en", timeout=5
+    )
+    assert pdf_en.status_code == 200
+    assert pdf_en.content.startswith(b"%PDF")
+    inc_pdf_en = requests.get(
+        f"{base}/reports/incidents?format=pdf&lang=en", timeout=5
+    )
+    assert inc_pdf_en.status_code == 200
+    assert inc_pdf_en.content.startswith(b"%PDF")
+
     # Delete finished session cleanly
     assert requests.delete(f"{base}/sessions/{al_session}", timeout=5).status_code == 204
+
+
+def test_bilingual_session_verdict():
+    from backend.app.routers.incidents import _session_verdict
+
+    compliant_session = {
+        "status": "COMPLETED",
+        "incidents": [],
+        "result": {"people": [{"state": "COMPLIANT"}, {"state": "COMPLIANT"}]},
+    }
+    assert "Conforme" in _session_verdict(compliant_session, "fr")
+    assert "Compliant" in _session_verdict(compliant_session, "en")
+
+    violation_session = {
+        "status": "COMPLETED",
+        "incidents": [{"equipment": "helmet"}, {"equipment": "forklift_proximity"}],
+        "result": {"people": [{"state": "NON_COMPLIANT"}]},
+    }
+    verdict_fr = _session_verdict(violation_session, "fr")
+    verdict_en = _session_verdict(violation_session, "en")
+    assert "Casque" in verdict_fr and "chariot" in verdict_fr
+    assert "Helmet" in verdict_en and "Forklift" in verdict_en
+
 
 

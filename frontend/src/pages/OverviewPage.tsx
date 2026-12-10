@@ -132,7 +132,7 @@ export function OverviewPage({
                     {item.source} · {new Date(item.created_at).toLocaleString()}
                   </small>
                 </div>
-                <StatusBadge status={item.status} />
+                <StatusBadge status={item.status} t={t} />
               </div>
             ))
           )}
@@ -162,9 +162,9 @@ export function OverviewPage({
                 </div>
                 <div className="toolbar">
                   {item.evidence?.severity && (
-                    <StatusBadge status={item.evidence.severity} />
+                    <StatusBadge status={item.evidence.severity} t={t} />
                   )}
-                  <StatusBadge status={item.status} />
+                  <StatusBadge status={item.status} t={t} />
                 </div>
               </div>
             ))

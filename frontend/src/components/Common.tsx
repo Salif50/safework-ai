@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import type { Person, Translate } from "../types";
-import { equipmentLabel, observationLabel } from "../api";
+import { equipmentLabel, equipmentStateLabel, observationLabel } from "../api";
 
 export function Message({
   children,
@@ -52,6 +52,38 @@ export function StatusBadge({
   return <span className={`badge ${tone}`}>{label}</span>;
 }
 
+function summarizePersonSentence(person: Person, t: Translate): string {
+  const missing = Object.entries(person.equipment)
+    .filter(([, v]) => v.state === "ABSENT")
+    .map(([k]) => equipmentLabel(k, t));
+  const worn = Object.entries(person.equipment)
+    .filter(([, v]) => v.state === "PRESENT")
+    .map(([k]) => equipmentLabel(k, t));
+  const unseen = Object.entries(person.equipment)
+    .filter(([, v]) => v.state === "NOT_VISIBLE" || v.state === "UNCERTAIN")
+    .map(([k]) => equipmentLabel(k, t));
+
+  if (missing.length > 0) {
+    return t(
+      `Équipement(s) manquant(s) : ${missing.join(", ")}${worn.length ? ` · Porté(s) : ${worn.join(", ")}` : ""}.`,
+      `Missing gear: ${missing.join(", ")}${worn.length ? ` · Worn: ${worn.join(", ")}` : ""}.`,
+    );
+  }
+  if (unseen.length > 0) {
+    return t(
+      `Non visible / incertain : ${unseen.join(", ")}${worn.length ? ` · Porté(s) : ${worn.join(", ")}` : ""}.`,
+      `Not visible / uncertain: ${unseen.join(", ")}${worn.length ? ` · Worn: ${worn.join(", ")}` : ""}.`,
+    );
+  }
+  if (worn.length > 0) {
+    return t(
+      `Tous les EPI requis sont portés : ${worn.join(", ")}.`,
+      `All required PPE worn: ${worn.join(", ")}.`,
+    );
+  }
+  return t("Aucune règle EPI active.", "No active PPE rule.");
+}
+
 export function PeopleList({
   people,
   t,
@@ -74,19 +106,22 @@ export function PeopleList({
             <div className="toolbar">
               <strong>
                 {person.person.track_id != null
-                  ? `#${person.person.track_id}`
+                  ? `${t("Travailleur", "Worker")} #${person.person.track_id}`
                   : `${t("Personne", "Person")} ${index + 1}`}
               </strong>
               <StatusBadge status={person.state} t={t} />
               <small>{Math.round(person.person.confidence * 100)}%</small>
             </div>
+            <small className="block muted">
+              {summarizePersonSentence(person, t)}
+            </small>
             <div className="equip-tags">
               {Object.entries(person.equipment).map(([key, value]) => (
                 <span
                   key={key}
                   className={`equip-tag ${value.state.toLowerCase()}`}
                 >
-                  {equipmentLabel(key, t)}: {value.state}
+                  {equipmentLabel(key, t)}: {equipmentStateLabel(value.state, t)}
                   {value.confidence != null
                     ? ` (${Math.round(value.confidence * 100)}%)`
                     : ""}

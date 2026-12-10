@@ -27,6 +27,12 @@
   - Découpage modulaire du backend (`backend/app/main.py` réduit de 2 078 à 103 lignes) en `config.py`, `schemas.py` et 5 routeurs métier (`backend/app/routers/{system,rules,models,analysis,incidents}.py`).
   - Ajout de `pyproject.toml` (configuration unifiée `pytest` + `ruff`), `.editorconfig`, `docs/ARCHITECTURE.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, templates GitHub (`.github/ISSUE_TEMPLATE/*` + `PULL_REQUEST_TEMPLATE.md`) et commandes `make help` / `make check`.
   - Vérifié via `make check` : `ruff check` 0 erreur, `pytest` 36/36 OK, `tsc --noEmit && vite build` 0 erreur.
+- **Briefing d’analyse HSE bilingue (FR/EN), alertes vocales & rapports PDF bilingues** :
+  - Nouveau moteur de diagnostic humain `AnalysisBriefing` (`frontend/src/components/AnalysisBriefing.tsx`) intégré sur les pages Image, Vidéo, Direct/RTSP et Historique : verdict coloré et dynamique (critique spatial, non-conformité détaillée par EPI, vérification temporelle en cours, conformité totale, visibilité partielle, analyse en cours avec progression/ETA/FPS, échec), recommandations HSE actionnables, lecture vocale directe (`Écouter` / `Speak`) et copie presse-papiers du résumé HSE.
+  - Diagnostics par travailleur en langage naturel dans `PeopleList` (`frontend/src/components/Common.tsx`) et localisation intégrale des statuts, sévérités et états EPI (`equipmentStateLabel`, `observationLabel`, `StatusBadge` avec `t={t}`) sur toutes les vues.
+  - Annonces vocales bilingues locales (Web Speech API `fr-FR` / `en-US`, `speakText` dans `frontend/src/api.ts`) activables et testables dans `SettingsPage.tsx`, déclenchées en temps réel sur `LiveDetectionPage.tsx` lors des violations confirmées et résolutions.
+  - Rapports PDF bilingues (`?lang=fr|en`) sur `GET /api/v1/reports/sessions/{id}` et `GET /api/v1/reports/incidents` avec verdict HSE calculé (`_session_verdict` dans `backend/app/routers/incidents.py`).
+  - Vérifié via `make check` : `ruff check` 0 erreur, `pytest` 37/37 OK (dont tests PDF FR/EN et `_session_verdict`), `tsc --noEmit && vite build` 0 erreur.
 
 
 

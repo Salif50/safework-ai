@@ -8,7 +8,9 @@ import {
   json,
   playIncidentSound,
   request,
+  speakText,
 } from "../api";
+import { AnalysisBriefing } from "../components/AnalysisBriefing";
 import { Message, PeopleList } from "../components/Common";
 import type {
   AnnotationOptions,
@@ -19,9 +21,11 @@ import type {
 
 export function LiveDetectionPage({
   t,
+  language,
   pushToast,
 }: {
   t: Translate;
+  language: string;
   pushToast: (toast: Omit<ToastMessage, "id">) => void;
 }) {
   const [id, setId] = useState("");
@@ -97,16 +101,41 @@ export function LiveDetectionPage({
             ]);
             if (!resolved) {
               playIncidentSound();
+              const label = equipmentLabel(message.data.equipment, t);
+              const spoken =
+                message.data.equipment === "forklift_proximity"
+                  ? t(
+                      `Alerte critique ! Proximité dangereuse d’un chariot élévateur sur le travailleur numéro ${message.data.track_id}.`,
+                      `Critical alert! Dangerous forklift proximity detected for worker number ${message.data.track_id}.`,
+                    )
+                  : message.data.equipment === "zone_intrusion"
+                    ? t(
+                        `Alerte sécurité ! Intrusion en zone dangereuse détectée pour le travailleur numéro ${message.data.track_id}.`,
+                        `Safety alert! Danger zone intrusion detected for worker number ${message.data.track_id}.`,
+                      )
+                    : t(
+                        `Alerte sécurité ! Absence de ${label} détectée sur le travailleur numéro ${message.data.track_id}.`,
+                        `Safety alert! Missing ${label} detected on worker number ${message.data.track_id}.`,
+                      );
+              speakText(spoken, language);
               pushToast({
                 severity: "CRITICAL",
                 title: t("Violation confirmée", "Confirmed violation"),
-                detail: `${equipmentLabel(message.data.equipment, t)} · #${message.data.track_id}`,
+                detail: `${label} · #${message.data.track_id}`,
               });
             } else {
+              const label = equipmentLabel(message.data.equipment, t);
+              speakText(
+                t(
+                  `Incident résolu : ${label} rétabli pour le travailleur numéro ${message.data.track_id}.`,
+                  `Incident resolved: ${label} restored for worker number ${message.data.track_id}.`,
+                ),
+                language,
+              );
               pushToast({
                 severity: "INFO",
                 title: t("Incident résolu", "Incident resolved"),
-                detail: `${equipmentLabel(message.data.equipment, t)} · #${message.data.track_id}`,
+                detail: `${label} · #${message.data.track_id}`,
               });
             }
             void cache.invalidateQueries({ queryKey: ["overview"] });
@@ -133,7 +162,7 @@ export function LiveDetectionPage({
       clearTimeout(retry);
       socket?.close();
     };
-  }, [active, cache, id, pushToast, t]);
+  }, [active, cache, id, language, pushToast, t]);
 
   const start = useMutation({
     mutationFn: () => {
@@ -413,6 +442,17 @@ export function LiveDetectionPage({
       </details>
 
       {issue && <Message error>{issue}</Message>}
+
+      {status.data && (
+        <AnalysisBriefing
+          source={sourceMode === "rtsp" ? "rtsp" : "live"}
+          status={status.data.status}
+          result={output}
+          incidents={status.data.incidents}
+          language={language}
+          t={t}
+        />
+      )}
 
       <div className="metrics compact-metrics">
         <article className="panel metric">

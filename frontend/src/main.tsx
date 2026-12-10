@@ -29,7 +29,7 @@ import {
   useLocation,
   useNavigate,
 } from "react-router-dom";
-import { enableAudio, request, settingsKey, soundKey } from "./api";
+import { enableAudio, request, settingsKey, soundKey, voiceKey } from "./api";
 import { AnalyticsPage } from "./pages/AnalyticsPage";
 import { HistoryPage } from "./pages/HistoryPage";
 import { ImageAnalysisPage } from "./pages/ImageAnalysisPage";
@@ -76,6 +76,7 @@ function App() {
     localStorage.getItem(settingsKey + ":theme") ?? "system",
   );
   const [sound, setSound] = useState(Boolean(localStorage.getItem(soundKey)));
+  const [voice, setVoice] = useState(Boolean(localStorage.getItem(voiceKey)));
   const [notifOpen, setNotifOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
@@ -135,6 +136,15 @@ function App() {
       enableAudio();
     } else {
       localStorage.removeItem(soundKey);
+    }
+  }
+
+  function onToggleVoice(enabled: boolean) {
+    setVoice(enabled);
+    if (enabled) {
+      localStorage.setItem(voiceKey, "on");
+    } else {
+      localStorage.removeItem(voiceKey);
     }
   }
 
@@ -286,17 +296,38 @@ function App() {
               element={<OverviewPage t={t} health={health.data} />}
             />
             <Route path="/analytics" element={<AnalyticsPage t={t} />} />
-            <Route path="/history" element={<HistoryPage t={t} />} />
-            <Route path="/images" element={<ImageAnalysisPage t={t} />} />
+            <Route
+              path="/history"
+              element={<HistoryPage t={t} language={language} />}
+            />
+            <Route
+              path="/images"
+              element={<ImageAnalysisPage t={t} language={language} />}
+            />
             <Route
               path="/videos"
-              element={<VideoAnalysisPage t={t} pushToast={pushToast} />}
+              element={
+                <VideoAnalysisPage
+                  t={t}
+                  language={language}
+                  pushToast={pushToast}
+                />
+              }
             />
             <Route
               path="/live"
-              element={<LiveDetectionPage t={t} pushToast={pushToast} />}
+              element={
+                <LiveDetectionPage
+                  t={t}
+                  language={language}
+                  pushToast={pushToast}
+                />
+              }
             />
-            <Route path="/incidents" element={<IncidentsPage t={t} />} />
+            <Route
+              path="/incidents"
+              element={<IncidentsPage t={t} language={language} />}
+            />
             <Route
               path="/rules"
               element={<SafetyRulesPage t={t} pushToast={pushToast} />}
@@ -316,6 +347,8 @@ function App() {
                   setTheme={setTheme}
                   sound={sound}
                   onToggleSound={onToggleSound}
+                  voice={voice}
+                  onToggleVoice={onToggleVoice}
                   health={health.data}
                 />
               }

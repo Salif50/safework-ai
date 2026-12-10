@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Volume2 } from "lucide-react";
-import { playIncidentSound, request, stageLabel } from "../api";
+import { playIncidentSound, request, speakText, stageLabel } from "../api";
 import type { DeviceInfo, Health, SystemInfo, Translate } from "../types";
 
 export function SettingsPage({
@@ -11,6 +11,8 @@ export function SettingsPage({
   setTheme,
   sound,
   onToggleSound,
+  voice,
+  onToggleVoice,
   health,
 }: {
   t: Translate;
@@ -20,6 +22,8 @@ export function SettingsPage({
   setTheme: (theme: string) => void;
   sound: boolean;
   onToggleSound: (enabled: boolean) => void;
+  voice: boolean;
+  onToggleVoice: (enabled: boolean) => void;
   health?: Health;
 }) {
   const sysInfo = useQuery({
@@ -68,7 +72,33 @@ export function SettingsPage({
               className="secondary"
               onClick={() => playIncidentSound(true)}
             >
-              <Volume2 size={15} /> {t("Tester", "Test")}
+              <Volume2 size={15} /> {t("Tester bip", "Test beep")}
+            </button>
+          </div>
+          <div className="toolbar">
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={voice}
+                onChange={(e) => onToggleVoice(e.target.checked)}
+              />
+              {t("Annonces vocales en direct (FR/EN)", "Live voice alerts (FR/EN)")}
+            </label>
+            <button
+              type="button"
+              className="secondary"
+              onClick={() =>
+                speakText(
+                  t(
+                    "SafeWork AI actif. Les annonces vocales de sécurité sont opérationnelles en français.",
+                    "SafeWork AI active. Voice safety announcements are enabled in English.",
+                  ),
+                  language,
+                  true,
+                )
+              }
+            >
+              <Volume2 size={15} /> {t("Tester voix", "Test voice")}
             </button>
           </div>
         </div>

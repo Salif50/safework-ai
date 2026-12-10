@@ -156,7 +156,7 @@ export function AnalyticsPage({ t }: { t: Translate }) {
                     </td>
                     <td>{item.device ?? "—"}</td>
                     <td>
-                      <StatusBadge status={item.status} />
+                      <StatusBadge status={item.status} t={t} />
                     </td>
                   </tr>
                 ))}

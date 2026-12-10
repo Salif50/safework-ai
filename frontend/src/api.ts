@@ -3,9 +3,28 @@ import type { Translate } from "./types";
 export const api = "/api/v1";
 export const settingsKey = "safework";
 export const soundKey = settingsKey + ":incident-sound";
+export const voiceKey = settingsKey + ":voice-alerts";
 
 let audio: AudioContext | undefined;
 let lastSound = 0;
+let lastSpoken = 0;
+
+export function speakText(text: string, language: string, force = false) {
+  if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+  if (!force && !localStorage.getItem(voiceKey)) return;
+  const now = Date.now();
+  if (!force && now - lastSpoken < 4500) return;
+  lastSpoken = now;
+  try {
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = language === "en" ? "en-US" : "fr-FR";
+    utterance.rate = 1.02;
+    window.speechSynthesis.speak(utterance);
+  } catch {
+    // Ignore browser speech synthesis restrictions
+  }
+}
 
 export function enableAudio() {
   if (!localStorage.getItem(soundKey) || !window.AudioContext) return;
@@ -108,10 +127,37 @@ export function formatPercent(value?: number | null): string {
 export function observationLabel(state: string, t: Translate): string {
   return (
     {
-      COMPLIANT: t("Conformes", "Compliant"),
-      NON_COMPLIANT: t("Non conformes", "Non-compliant"),
-      UNKNOWN: t("Indéterminées", "Unknown"),
-      PENDING: t("En vérification", "Pending"),
+      COMPLIANT: t("Conforme", "Compliant"),
+      NON_COMPLIANT: t("Non conforme", "Non-compliant"),
+      UNKNOWN: t("Indéterminé", "Indeterminate"),
+      PENDING: t("En vérification", "Pending check"),
+      RUNNING: t("Analyse en cours", "Running"),
+      COMPLETED: t("Terminé", "Completed"),
+      STOPPED: t("Arrêté", "Stopped"),
+      CANCELLED: t("Annulé", "Cancelled"),
+      FAILED: t("Échec", "Failed"),
+      OPEN: t("Ouvert", "Open"),
+      ACKNOWLEDGED: t("Pris en charge", "Acknowledged"),
+      RESOLVED: t("Résolu", "Resolved"),
+      FALSE_POSITIVE: t("Faux positif", "False positive"),
+      ARCHIVED: t("Archivé", "Archived"),
+      CRITICAL: t("Critique", "Critical"),
+      WARNING: t("Avertissement", "Warning"),
+      INFO: t("Info", "Info"),
+      evaluated: t("Évalué", "Evaluated"),
+      provisional: t("Intermédiaire", "Provisional"),
+      smoke: t("Smoke test", "Smoke test"),
+    }[state] ?? state
+  );
+}
+
+export function equipmentStateLabel(state: string, t: Translate): string {
+  return (
+    {
+      PRESENT: t("Porté", "Worn"),
+      ABSENT: t("Absent", "Missing"),
+      NOT_VISIBLE: t("Non visible", "Not visible"),
+      UNCERTAIN: t("Incertain", "Uncertain"),
     }[state] ?? state
   );
 }
