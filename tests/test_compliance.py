@@ -188,3 +188,18 @@ def test_untracked_observation_cannot_create_a_temporal_incident():
     entries, events = temporal.update(5, frame)
     assert entries[0].state == Compliance.PENDING
     assert events == []
+
+
+def test_brief_single_frame_flicker_does_not_reset_pending_violation():
+    temporal = TemporalFilter(confirmation_seconds=2, max_gap_seconds=1)
+    absent = assess([PERSON, NO_HELMET, VEST])
+    flicker = assess([PERSON, VEST])  # helmet temporarily NOT_VISIBLE
+    temporal.update(0.0, absent)
+    temporal.update(1.0, absent)
+    # 0.2s flicker within max_gap_seconds must not erase the pending timer
+    assert temporal.update(1.2, flicker)[1] == []
+    assert temporal.update(1.4, absent)[1] == []
+    assessments, opened = temporal.update(2.0, absent)
+    assert assessments[0].state == Compliance.NON_COMPLIANT
+    assert len(opened) == 1
+

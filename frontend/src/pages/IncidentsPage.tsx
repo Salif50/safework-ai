@@ -196,7 +196,9 @@ export function IncidentsPage({ t }: { t: Translate }) {
                   {new Date(item.created_at).toLocaleString()}
                   {item.evidence?.timestamp != null
                     ? ` · t=${item.evidence.timestamp.toFixed(1)}s`
-                    : ""}
+                    : item.evidence?.observation_type === "point_in_time"
+                      ? ` · ${t("Image statique", "Static image")}`
+                      : ""}
                   {item.evidence?.confidence != null
                     ? ` · ${Math.round(item.evidence.confidence * 100)}%`
                     : ""}
@@ -317,8 +319,18 @@ export function IncidentsPage({ t }: { t: Translate }) {
                 </b>
               </div>
               <div className="row">
-                <span>{t("Suivi temporaire", "Temporary track ID")}</span>
-                <b>#{detail.data.evidence?.track_id ?? "—"}</b>
+                <span>
+                  {detail.data.evidence?.track_id != null
+                    ? t("Suivi temporaire", "Temporary track ID")
+                    : t("Type d’observation", "Observation type")}
+                </span>
+                <b>
+                  {detail.data.evidence?.track_id != null
+                    ? `#${detail.data.evidence.track_id}`
+                    : detail.data.evidence?.person_index != null
+                      ? `${t("Image statique · Personne", "Static image · Person")} #${detail.data.evidence.person_index}`
+                      : t("Image statique (ponctuelle)", "Static image (point-in-time)")}
+                </b>
               </div>
               <div className="row">
                 <span>{t("Horodatage vidéo", "Video timestamp")}</span>

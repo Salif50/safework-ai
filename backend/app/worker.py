@@ -19,6 +19,7 @@ import yaml
 from fastapi.encoders import jsonable_encoder
 
 from ai.inference.detector import Detector, annotate
+from ai.rules.compliance import EquipmentState
 from ai.training.publish import DIRECTORY, MANIFEST_NAME, WEIGHTS_NAME, checksum
 from backend.app.database import (
     Analysis,
@@ -293,6 +294,96 @@ def persist_events(
                     )
 
 
+def persist_image_incidents(
+    identifier: UUID,
+    people,
+    *,
+    model_name: str,
+    rules: dict,
+    annotated_frame=None,
+) -> list[dict]:
+    """Persist point-in-time incidents for explicitly ABSENT PPE on static images."""
+    absent_items: list[tuple[int, str, float]] = []
+    for person_index, assessment in enumerate(people, start=1):
+        for equipment, evidence in assessment.equipment.items():
+            if evidence.state == EquipmentState.ABSENT:
+                absent_items.append(
+                    (person_index, equipment, float(evidence.confidence or 0.0))
+                )
+    if not absent_items:
+        return []
+
+    severity_map = {**DEFAULT_SEVERITY, **(rules.get("severity") or {})}
+    folder = STORAGE / str(identifier) / "incidents"
+    recorded: list[dict] = []
+    with transaction() as db:
+        for person_index, equipment, confidence in absent_items:
+            incident_id = uuid4()
+            has_snapshot = False
+            if annotated_frame is not None:
+                try:
+                    import cv2
+
+                    folder.mkdir(parents=True, exist_ok=True)
+                    snap_path = folder / f"{incident_id}.jpg"
+                    has_snapshot = bool(
+                        cv2.imwrite(
+                            str(snap_path),
+                            annotated_frame,
+                            [cv2.IMWRITE_JPEG_QUALITY, 88],
+                        )
+                    )
+                except OSError:
+                    logger.warning(
+                        "Failed to write image incident snapshot for %s", incident_id
+                    )
+            severity = severity_map.get(equipment, "WARNING")
+            evidence_payload = {
+                "id": str(incident_id),
+                "track_id": None,
+                "person_index": person_index,
+                "equipment": equipment,
+                "started_at": None,
+                "timestamp": None,
+                "confidence": confidence,
+                "resolved": False,
+                "observation_type": "point_in_time",
+                "temporal_tracking": False,
+                "severity": severity,
+                "source": "image",
+                "model": model_name,
+                "snapshot": has_snapshot,
+                "rules_required": rules.get("required", []),
+                "threshold": rules.get("threshold", 0.5),
+            }
+            db.add(
+                Incident(
+                    id=incident_id,
+                    analysis_id=identifier,
+                    equipment=equipment,
+                    evidence=evidence_payload,
+                )
+            )
+            db.add(
+                Notification(
+                    id=uuid4(),
+                    incident_id=incident_id,
+                    analysis_id=identifier,
+                    kind="INCIDENT_CREATED",
+                    severity=severity,
+                    title=f"Non-conformité image · {equipment}",
+                    message=(
+                        f"Absence détectée ({equipment}) sur image statique "
+                        f"· personne #{person_index} · confiance {confidence:.0%} "
+                        "(observation ponctuelle)."
+                    ),
+                    read=False,
+                )
+            )
+            recorded.append(evidence_payload)
+    return recorded
+
+
 class BoundedCameraReader:
     """Dedicated camera capture thread backed by a bounded queue to avoid frame lag."""
 
@@ -464,7 +555,19 @@ def process(job: Job, input_source, rules: dict):
             output = annotate(
                 frame, prediction, rules["threshold"], rules.get("annotation")
             )
-            if should_infer and prediction.events:
+            frame_events = []
+            if should_infer and job.source == "image":
+                frame_events = persist_image_incidents(
+                    job.id,
+                    prediction.people,
+                    model_name=model_name,
+                    rules=rules,
+                    annotated_frame=output,
+                )
+                for event_payload in frame_events:
+                    job.event_number += 1
+                    job.events.append((job.event_number, event_payload))
+            elif should_infer and prediction.events:
                 persist_events(
                     job.id,
                     prediction.events,
@@ -474,9 +577,10 @@ def process(job: Job, input_source, rules: dict):
                     annotated_frame=output,
                     cooldown_tracker=cooldown_tracker,
                 )
-                for event in prediction.events:
+                frame_events = jsonable_encoder(prediction.events)
+                for event_payload in frame_events:
                     job.event_number += 1
-                    job.events.append((job.event_number, jsonable_encoder(event)))
+                    job.events.append((job.event_number, event_payload))
 
             current_fps = index / elapsed
             eta_seconds = (
@@ -508,7 +612,7 @@ def process(job: Job, input_source, rules: dict):
                 "tracked_people": len(tracks),
                 "people": jsonable_encoder(prediction.people),
                 "detections": jsonable_encoder(prediction.detections),
-                "events": jsonable_encoder(prediction.events) if should_infer else [],
+                "events": frame_events if should_infer else [],
             }
             if job.source == "image":
                 if not cv2.imwrite(str(folder / "result.jpg"), output):

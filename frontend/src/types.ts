@@ -66,12 +66,15 @@ export type Result = {
 
 export type IncidentEvidence = {
   id?: string;
-  track_id?: number;
+  track_id?: number | null;
+  person_index?: number | null;
   equipment?: string;
-  started_at?: number;
-  timestamp?: number;
+  started_at?: number | null;
+  timestamp?: number | null;
   duration?: number;
   confidence?: number;
+  observation_type?: "point_in_time" | "temporal_confirmed" | string;
+  temporal_tracking?: boolean;
   severity?: "INFO" | "WARNING" | "CRITICAL";
   source?: string;
   model?: string;

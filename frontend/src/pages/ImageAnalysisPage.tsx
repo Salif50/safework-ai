@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Maximize2, UploadCloud, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, equipmentLabel, request } from "../api";
@@ -6,6 +6,7 @@ import {
   BeforeAfterSlider,
   Message,
   PeopleList,
+  StatusBadge,
 } from "../components/Common";
 import type { AnnotationOptions, Session, Translate } from "../types";
 
@@ -17,6 +18,7 @@ export function ImageAnalysisPage({ t }: { t: Translate }) {
   const [imgsz, setImgsz] = useState<320 | 480 | 640 | 800 | 960>(640);
   const [viewMode, setViewMode] = useState<"side" | "slider">("side");
   const [zoomSrc, setZoomSrc] = useState<string | null>(null);
+  const cache = useQueryClient();
   const [annotation, setAnnotation] = useState<AnnotationOptions>({
     boxes: true,
     scores: true,
@@ -66,6 +68,17 @@ export function ImageAnalysisPage({ t }: { t: Translate }) {
 
   const output = status.data?.result;
   const done = status.data?.status === "COMPLETED";
+  const imageIncidents = status.data?.incidents ?? [];
+
+  useEffect(() => {
+    if (!done) return;
+    void cache.invalidateQueries({ queryKey: ["overview"] });
+    void cache.invalidateQueries({ queryKey: ["incident-stats"] });
+    void cache.invalidateQueries({ queryKey: ["incidents"] });
+    void cache.invalidateQueries({ queryKey: ["notifications"] });
+    void cache.invalidateQueries({ queryKey: ["analytics-sessions"] });
+  }, [cache, done, id]);
+
   const resultUrl = `${api}/analysis/images/${id}/result`;
   const issue =
     start.error?.message || status.error?.message || output?.error;
@@ -264,6 +277,12 @@ export function ImageAnalysisPage({ t }: { t: Translate }) {
               <strong>{equipmentTotal}</strong>
             </article>
             <article className="panel metric">
+              <span>{t("Incidents enregistrés", "Recorded incidents")}</span>
+              <strong className={imageIncidents.length > 0 ? "bad-text" : undefined}>
+                {imageIncidents.length}
+              </strong>
+            </article>
+            <article className="panel metric">
               <span>{t("Latence", "Latency")}</span>
               <strong>
                 {output?.latency_ms != null
@@ -277,12 +296,45 @@ export function ImageAnalysisPage({ t }: { t: Translate }) {
             </article>
           </div>
 
+          {imageIncidents.length > 0 && (
+            <section className="panel">
+              <h2>
+                {t(
+                  "Incidents ponctuels enregistrés",
+                  "Recorded point-in-time incidents",
+                )}
+              </h2>
+              {imageIncidents.map((item) => (
+                <div className="row" key={item.id}>
+                  <div>
+                    <strong>{equipmentLabel(item.equipment, t)}</strong>
+                    <small className="block">
+                      {item.evidence?.person_index != null
+                        ? `${t("Personne", "Person")} #${item.evidence.person_index} · `
+                        : ""}
+                      {item.evidence?.confidence != null
+                        ? `${Math.round(item.evidence.confidence * 100)}% · `
+                        : ""}
+                      {t("Observation ponctuelle", "Point-in-time observation")}
+                    </small>
+                  </div>
+                  <div className="toolbar">
+                    {item.evidence?.severity && (
+                      <StatusBadge status={item.evidence.severity} />
+                    )}
+                    <StatusBadge status={item.status} />
+                  </div>
+                </div>
+              ))}
+            </section>
+          )}
+
           <section className="panel">
             <h2>{t("Conformité par personne", "Compliance per person")}</h2>
             <p className="muted note">
               {t(
-                "Observation ponctuelle sur image statique (sans suivi temporel). Un équipement non détecté est marqué NOT_VISIBLE / indéterminé.",
-                "Point-in-time observation on a static image (no temporal tracking). Undetected equipment is reported as NOT_VISIBLE / indeterminate.",
+                "Observation ponctuelle sur image statique (sans suivi temporel). Les absences explicitement détectées (ABSENT) sont enregistrées comme incidents ponctuels ; un équipement non détecté reste marqué NOT_VISIBLE / indéterminé.",
+                "Point-in-time observation on a static image (no temporal tracking). Explicitly detected absences (ABSENT) are recorded as point-in-time incidents; undetected equipment remains marked NOT_VISIBLE / indeterminate.",
               )}
             </p>
             <PeopleList people={output?.people} t={t} />

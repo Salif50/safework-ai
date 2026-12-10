@@ -328,3 +328,73 @@ def test_models_catalog_lists_evaluated_checkpoint_when_present(api_server):
         "storage/models/evaluated.json"
     ).is_file():
         assert any(item["id"] == "evaluated" for item in items)
+
+
+def test_static_image_absent_ppe_persists_incidents_for_overview_and_pdf(api_server):
+    from ai.rules.compliance import Box, Detection, assess
+
+    base = api_server["base"]
+    session_id = uuid4()
+    people = assess(
+        [
+            Detection("person", Box(10, 10, 90, 190), 0.96),
+            Detection("no_helmet", Box(35, 10, 62, 34), 0.92),
+            Detection("vest", Box(26, 46, 76, 112), 0.95),
+            Detection("person", Box(120, 10, 200, 190), 0.94),
+            Detection("helmet", Box(145, 10, 172, 34), 0.91),
+            # person 2 vest is NOT_VISIBLE -> must NOT create an incident
+        ],
+        required=("helmet", "vest"),
+        threshold=0.5,
+    )
+    with api_server["tx"]() as db:
+        db.add(
+            database.Analysis(
+                id=session_id,
+                source="image",
+                status="COMPLETED",
+                name="chantier-photo.jpg",
+                model="best.pt",
+                config={
+                    "required": ["helmet", "vest"],
+                    "threshold": 0.5,
+                    "confirmation_seconds": 3,
+                },
+                result={
+                    "frames": 1,
+                    "latency_ms": 18.0,
+                    "device": "mps",
+                    "observations": {"NON_COMPLIANT": 1, "UNKNOWN": 1},
+                },
+            )
+        )
+
+    recorded = worker.persist_image_incidents(
+        session_id,
+        people,
+        model_name="best.pt",
+        rules={"required": ["helmet", "vest"], "threshold": 0.5},
+        annotated_frame=None,
+    )
+    assert len(recorded) == 1
+    assert recorded[0]["equipment"] == "helmet"
+    assert recorded[0]["observation_type"] == "point_in_time"
+    assert recorded[0]["track_id"] is None
+
+    overview = requests.get(f"{base}/analytics/overview", timeout=5).json()
+    assert overview["incidents"] >= 1
+    assert overview["open_incidents"] >= 1
+    assert any(
+        inc["analysis_id"] == str(session_id) and inc["equipment"] == "helmet"
+        for inc in overview["recent_incidents"]
+    )
+
+    session = requests.get(f"{base}/sessions/{session_id}", timeout=5).json()
+    assert len(session["incidents"]) == 1
+
+    pdf_res = requests.get(
+        f"{base}/reports/sessions/{session_id}?format=pdf", timeout=10
+    )
+    assert pdf_res.status_code == 200
+    assert pdf_res.content.startswith(b"%PDF")
+

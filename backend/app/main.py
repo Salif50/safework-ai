@@ -1625,7 +1625,14 @@ def report(identifier: UUID, format: Literal["json", "csv", "pdf"] = "pdf"):
         f"Observations : {observations_text}.",
         "Les résultats constituent une aide à la décision et ne constituent pas une certification réglementaire. Un EPI non observé reste indéterminé.",
         *(
-            f"{item['equipment']} ({item['evidence'].get('severity', 'WARNING')}) | {item['status']} | {item['evidence'].get('timestamp', 0):.2f} s"
+            (
+                f"{item['equipment']} ({item['evidence'].get('severity', 'WARNING')}) | {item['status']} | "
+                + (
+                    f"{item['evidence']['timestamp']:.2f} s"
+                    if isinstance(item["evidence"].get("timestamp"), (int, float))
+                    else "observation ponctuelle"
+                )
+            )
             for item in details["incidents"]
         ),
     ]

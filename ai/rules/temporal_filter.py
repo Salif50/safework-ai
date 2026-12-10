@@ -87,8 +87,6 @@ class TemporalFilter:
                             )
                             transitions.append(observation.incident)
                         confirmed |= observation.incident is not None
-                    elif observation and observation.incident is None:
-                        del self.pending[key]
             if assessment.state == Compliance.NON_COMPLIANT and not confirmed:
                 assessment = replace(assessment, state=Compliance.PENDING)
             updated.append(assessment)
