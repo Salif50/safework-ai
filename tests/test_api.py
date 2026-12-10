@@ -1,0 +1,330 @@
+"""Backend API integration tests using an isolated temporary SQLite database.
+
+Exercises REST validation, security guards, persistence, notifications,
+safety profiles, incidents lifecycle, exports (CSV/PDF/JSON), and model checks.
+"""
+
+import socket
+import threading
+import time
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+import requests
+import uvicorn
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from backend.app import database, main, worker
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+@pytest.fixture(scope="module")
+def api_server(tmp_path_factory):
+    tmp = tmp_path_factory.mktemp("safework_api")
+    db_file = tmp / "test.db"
+    storage_dir = tmp / "sessions"
+    storage_dir.mkdir()
+
+    test_engine = create_engine(
+        f"sqlite:///{db_file}", connect_args={"check_same_thread": False}
+    )
+    database.Base.metadata.create_all(test_engine)
+    test_tx = sessionmaker(test_engine, expire_on_commit=False).begin
+
+    orig_db_tx = database.transaction
+    orig_main_tx = main.transaction
+    orig_worker_tx = worker.transaction
+    orig_main_storage = main.STORAGE
+    orig_worker_storage = worker.STORAGE
+    orig_selected = worker.selected
+
+    database.transaction = test_tx
+    main.transaction = test_tx
+    worker.transaction = test_tx
+    main.STORAGE = storage_dir
+    worker.STORAGE = storage_dir
+    # Point weights to a non-existent file initially to test unavailable-model behavior cleanly
+    worker.selected = (tmp / "missing.pt", "configured")
+
+    port = _free_port()
+    config = uvicorn.Config(
+        main.app, host="127.0.0.1", port=port, log_level="warning"
+    )
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+
+    base = f"http://127.0.0.1:{port}/api/v1"
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        try:
+            if requests.get(f"{base}/health", timeout=1).status_code == 200:
+                break
+        except requests.RequestException:
+            time.sleep(0.1)
+
+    yield {"base": base, "storage": storage_dir, "tx": test_tx}
+
+    server.should_exit = True
+    thread.join(timeout=5)
+    database.transaction = orig_db_tx
+    main.transaction = orig_main_tx
+    worker.transaction = orig_worker_tx
+    main.STORAGE = orig_main_storage
+    worker.STORAGE = orig_worker_storage
+    worker.selected = orig_selected
+
+
+def test_health_and_system_endpoints(api_server):
+    base = api_server["base"]
+    health = requests.get(f"{base}/health", timeout=5)
+    assert health.status_code == 200
+    payload = health.json()
+    assert payload["database"] is True
+    assert payload["weights_available"] is False
+
+    info = requests.get(f"{base}/system/info", timeout=5)
+    assert info.status_code == 200
+    assert "python" in info.json()
+
+    devices = requests.get(f"{base}/system/devices", timeout=5)
+    assert devices.status_code == 200
+    assert devices.json()["selected"] in {"mps", "cuda", "cpu", "0"}
+
+
+def test_scenario_14_model_unavailable_returns_503(api_server):
+    base = api_server["base"]
+    res = requests.post(
+        f"{base}/analysis/images",
+        files={"file": ("sample.jpg", b"\xff\xd8\xff\xd9")},
+        data={
+            "threshold": "0.5",
+            "imgsz": "640",
+            "annotation": '{"boxes":true,"scores":true,"classes":true,"tracking":false,"equipment":true,"compliance":true}',
+        },
+        timeout=5,
+    )
+    assert res.status_code == 503
+
+    res_vid = requests.post(
+        f"{base}/analysis/videos",
+        files={"file": ("sample.mp4", b"0000")},
+        data={"threshold": "0.5", "imgsz": "640", "frame_skip": "1"},
+        timeout=5,
+    )
+    assert res_vid.status_code == 503
+
+
+def test_security_rejects_foreign_origin_and_path_traversal(api_server):
+    base = api_server["base"]
+    bad_origin = requests.patch(
+        f"{base}/safety-rules",
+        headers={"Origin": "https://evil.example"},
+        json={
+            "required": ["helmet"],
+            "threshold": 0.5,
+            "confirmation_seconds": 3,
+        },
+        timeout=5,
+    )
+    assert bad_origin.status_code == 403
+
+    bad_model = requests.post(f"{base}/models/..%2F..%2Fetc/activate", timeout=5)
+    assert bad_model.status_code in {400, 404}
+
+    bad_artifact = requests.get(
+        f"{base}/models/experiments/test/artifacts/..%2Fsecret.txt", timeout=5
+    )
+    assert bad_artifact.status_code == 404
+
+
+def test_safety_rules_and_custom_profiles_crud(api_server):
+    base = api_server["base"]
+    initial = requests.get(f"{base}/safety-rules", timeout=5)
+    assert initial.status_code == 200
+    assert "helmet" in initial.json()["required"]
+
+    updated = requests.patch(
+        f"{base}/safety-rules",
+        json={
+            "required": ["helmet", "vest", "goggles"],
+            "threshold": 0.6,
+            "confirmation_seconds": 4,
+            "cooldown_seconds": 15,
+            "severity": {
+                "helmet": "CRITICAL",
+                "vest": "WARNING",
+                "goggles": "CRITICAL",
+                "gloves": "WARNING",
+                "boots": "INFO",
+            },
+        },
+        timeout=5,
+    )
+    assert updated.status_code == 200
+    assert updated.json()["threshold"] == 0.6
+
+    created = requests.post(
+        f"{base}/safety-rules/profiles",
+        json={
+            "name": "Zone Grue Test",
+            "description": "Profil de test",
+            "config": updated.json(),
+        },
+        timeout=5,
+    )
+    assert created.status_code == 201
+    profile_id = created.json()["id"]
+
+    profiles = requests.get(f"{base}/safety-rules/profiles", timeout=5).json()
+    assert "construction" in profiles
+    assert profile_id in profiles
+    assert profiles[profile_id]["builtin"] is False
+
+    deleted = requests.delete(f"{base}/safety-rules/profiles/{profile_id}", timeout=5)
+    assert deleted.status_code == 204
+
+
+def test_incidents_notifications_and_reports_lifecycle(api_server):
+    base = api_server["base"]
+    session_id = uuid4()
+    incident_id = uuid4()
+    notif_id = uuid4()
+
+    with api_server["tx"]() as db:
+        db.add(
+            database.Analysis(
+                id=session_id,
+                source="video",
+                status="COMPLETED",
+                name="chantier-test.mp4",
+                model="best.pt",
+                config={
+                    "required": ["helmet", "vest"],
+                    "threshold": 0.5,
+                    "confirmation_seconds": 3,
+                },
+                result={
+                    "frames": 100,
+                    "fps": 25.0,
+                    "latency_ms": 20.1,
+                    "device": "mps",
+                    "observations": {
+                        "COMPLIANT": 8,
+                        "NON_COMPLIANT": 2,
+                        "UNKNOWN": 2,
+                        "PENDING": 0,
+                    },
+                },
+            )
+        )
+        db.add(
+            database.Incident(
+                id=incident_id,
+                analysis_id=session_id,
+                equipment="helmet",
+                status="OPEN",
+                comment="",
+                evidence={
+                    "track_id": 7,
+                    "timestamp": 12.5,
+                    "confidence": 0.91,
+                    "severity": "CRITICAL",
+                    "source": "video",
+                    "model": "best.pt",
+                    "snapshot": False,
+                },
+            )
+        )
+        db.add(
+            database.Notification(
+                id=notif_id,
+                incident_id=incident_id,
+                analysis_id=session_id,
+                kind="INCIDENT_CREATED",
+                severity="CRITICAL",
+                title="Violation confirmée · helmet",
+                message="Test notification",
+                read=False,
+            )
+        )
+
+    # Overview excludes UNKNOWN from compliance denominator: 8 / (8 + 2) = 0.8
+    overview = requests.get(f"{base}/analytics/overview", timeout=5).json()
+    assert overview["compliance_rate"] == pytest.approx(0.8)
+    assert overview["indeterminate_ratio"] == pytest.approx(2 / 12)
+    assert overview["open_incidents"] == 1
+
+    # Notifications unread -> mark read -> 0 unread
+    notifs = requests.get(f"{base}/notifications", timeout=5).json()
+    assert notifs["unread_count"] == 1
+    assert (
+        requests.patch(f"{base}/notifications/{notif_id}/read", timeout=5).status_code
+        == 200
+    )
+    assert (
+        requests.get(f"{base}/notifications", timeout=5).json()["unread_count"] == 0
+    )
+
+    # Incident filtering & X-Total-Count
+    filtered = requests.get(
+        f"{base}/incidents?equipment=helmet&status=OPEN", timeout=5
+    )
+    assert filtered.status_code == 200
+    assert filtered.headers["X-Total-Count"] == "1"
+    assert filtered.json()[0]["id"] == str(incident_id)
+
+    # Cannot archive OPEN incident
+    assert (
+        requests.delete(f"{base}/incidents/{incident_id}", timeout=5).status_code
+        == 409
+    )
+
+    # Resolve incident then archive
+    patched = requests.patch(
+        f"{base}/incidents/{incident_id}",
+        json={"status": "RESOLVED", "comment": "Casque remis par le chef d’équipe"},
+        timeout=5,
+    )
+    assert patched.status_code == 200
+    assert patched.json()["resolved_at"] is not None
+
+    # Reports CSV, PDF, JSON
+    for fmt, ctype in [
+        ("json", "application/json"),
+        ("csv", "text/csv"),
+        ("pdf", "application/pdf"),
+    ]:
+        rep = requests.get(
+            f"{base}/reports/sessions/{session_id}?format={fmt}", timeout=10
+        )
+        assert rep.status_code == 200
+        assert ctype in rep.headers["content-type"]
+        assert len(rep.content) > 20
+
+    inc_pdf = requests.get(f"{base}/reports/incidents?format=pdf", timeout=10)
+    assert inc_pdf.status_code == 200
+    assert inc_pdf.content.startswith(b"%PDF")
+
+    assert (
+        requests.delete(f"{base}/incidents/{incident_id}", timeout=5).status_code
+        == 204
+    )
+
+
+def test_models_catalog_lists_evaluated_checkpoint_when_present(api_server):
+    base = api_server["base"]
+    res = requests.get(f"{base}/models", timeout=5)
+    assert res.status_code == 200
+    items = res.json()
+    if Path("storage/models/best.pt").is_file() and Path(
+        "storage/models/evaluated.json"
+    ).is_file():
+        assert any(item["id"] == "evaluated" for item in items)

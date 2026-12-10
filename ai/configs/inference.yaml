@@ -1,0 +1,7 @@
+weights: storage/models/best.pt
+device: auto
+imgsz: 640
+conf: 0.5
+frame_skip: 1
+max_resolution_pixels: 24000000
+live_queue_size: 2

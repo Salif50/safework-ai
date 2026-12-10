@@ -1,0 +1,14 @@
+.venv/
+/datasets/
+/resources/datasets/
+/resources/pretrained/
+/experiments/
+/storage/
+.env
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+node_modules/
+dist/
+.DS_Store
+/tmp/

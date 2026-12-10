@@ -1,0 +1,18 @@
+required_ppe:
+  helmet: true
+  vest: true
+  gloves: false
+  goggles: false
+  boots: false
+
+confidence_threshold: 0.5
+violation_confirmation_seconds: 3.0
+max_tracking_gap_seconds: 1.0
+alert_cooldown_seconds: 10.0
+
+severity:
+  helmet: CRITICAL
+  vest: WARNING
+  goggles: WARNING
+  gloves: WARNING
+  boots: WARNING

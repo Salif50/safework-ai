@@ -1,0 +1,18 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: safework
+      POSTGRES_USER: safework
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-safework}
+    ports:
+      - "127.0.0.1:55434:5432"
+    volumes:
+      - safework-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "safework", "-d", "safework"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+volumes:
+  safework-data:

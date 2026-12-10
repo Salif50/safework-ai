@@ -1,0 +1,10 @@
+model: resources/pretrained/yolo26n.pt
+data: resources/datasets/construction-ppe/dataset.yaml
+epochs: 100
+imgsz: 640
+batch: 8
+workers: 0
+patience: 20
+seed: 42
+optimizer: auto
+device: auto
