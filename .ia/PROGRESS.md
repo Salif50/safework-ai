@@ -14,3 +14,5 @@
   - Parcours end-to-end vérifié contre PostgreSQL 16 et `storage/models/best.pt` (`evaluated`) : activation SHA-256, notifications persistantes, image Construction-PPE réelle, vidéo dérivée 16 frames encodée H.264, rejet médias corrompus, annulation, exports JSON/CSV/PDF.
   - Vérification visuelle en navigateur réel (`Overview`, `Model Lab`, bascule FR/EN, thèmes Sombre/Clair, Centre de notifications).
 - **Non validé / limites connues** : les taux de fausses alertes et de violations manquées au niveau incident ne sont pas mesurables faute de séquences vidéo de terrain annotées dans l’archive statique Construction-PPE.
+- **Publication GitHub** : dépôt public créé et poussé sur `https://github.com/Salif50/safework-ai` (branche `main`) avec `README.md` complet (incluant le lien permanent de téléchargement du dataset `construction-ppe.zip` sans versionner les archives volumineuses), `LICENSE` (MIT) et `CONTRIBUTING.md`.
+
