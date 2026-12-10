@@ -8,7 +8,12 @@ import {
   request,
 } from "../api";
 import { AnalysisBriefing } from "../components/AnalysisBriefing";
-import { Message, PeopleList, StatusBadge } from "../components/Common";
+import {
+  Message,
+  PeopleList,
+  PpeColorLegend,
+  StatusBadge,
+} from "../components/Common";
 import type { Session, ToastMessage, Translate } from "../types";
 
 export function VideoAnalysisPage({
@@ -101,6 +106,7 @@ export function VideoAnalysisPage({
       body.set("threshold", String(threshold));
       body.set("imgsz", String(imgsz));
       body.set("frame_skip", String(frameSkip));
+      body.set("language", language === "en" ? "en" : "fr");
       return request<{ id: string }>("/analysis/videos", {
         method: "POST",
         body,
@@ -291,6 +297,10 @@ export function VideoAnalysisPage({
 
       {done && (
         <>
+          <section className="panel">
+            <PpeColorLegend counts={output?.equipment_counts} t={t} />
+          </section>
+
           <section className="panel">
             <h2>
               {t("Incidents horodatés dans la vidéo", "Timestamped video incidents")}

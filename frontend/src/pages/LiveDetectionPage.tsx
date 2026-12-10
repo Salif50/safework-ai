@@ -11,7 +11,7 @@ import {
   speakText,
 } from "../api";
 import { AnalysisBriefing } from "../components/AnalysisBriefing";
-import { Message, PeopleList } from "../components/Common";
+import { Message, PeopleList, PpeColorLegend } from "../components/Common";
 import type {
   AnnotationOptions,
   Session,
@@ -183,6 +183,7 @@ export function LiveDetectionPage({
           frame_skip: frameSkip,
           blur_faces: blurFaces,
           forklift_alerts: forkliftAlerts,
+          language: language === "en" ? "en" : "fr",
           annotation: { ...annotation, blur_faces: blurFaces },
         }),
       );
@@ -513,6 +514,7 @@ export function LiveDetectionPage({
 
           <section className="panel">
             <h2>{t("Équipements détectés", "Detected equipment")}</h2>
+            <PpeColorLegend counts={output?.equipment_counts} t={t} />
             {!Object.keys(output?.equipment_counts ?? {}).length ? (
               <div className="empty">
                 {t("Aucun équipement détecté", "No detected equipment")}

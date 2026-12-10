@@ -286,3 +286,51 @@ def test_gdpr_anonymize_faces_blurs_head_region_only():
     assert np.array_equal(frame[220:280, 220:280], before_bg_copy)
 
 
+def test_all_five_core_ppe_are_observed_and_bilingual_annotations_render():
+    import numpy as np
+
+    from ai.inference.detector import (
+        FrameResult,
+        annotate,
+        localized_compliance,
+        localized_label,
+    )
+
+    goggles = Detection("goggles", Box(36, 18, 62, 34), 0.34)
+    gloves = Detection("gloves", Box(6, 95, 25, 130), 0.35)
+    boots = Detection("boots", Box(25, 155, 70, 192), 0.38)
+    detections = [PERSON, HELMET, VEST, goggles, gloves, boots]
+
+    # Even when only helmet & vest are required, all 5 core PPE are observed with tuned thresholds
+    tuned = {"goggles": 0.28, "gloves": 0.30, "boots": 0.30}
+    people = assess(
+        detections, required=("helmet", "vest"), threshold=0.5, class_thresholds=tuned
+    )
+    assert len(people) == 1
+    assert people[0].state == Compliance.COMPLIANT
+    for eq in ("helmet", "vest", "gloves", "boots", "goggles"):
+        assert eq in people[0].observed
+        assert people[0].observed[eq].state == EquipmentState.PRESENT
+
+    # Verify localized FR / EN labels replace raw parameter names
+    assert localized_label("helmet", "fr") == "Casque"
+    assert localized_label("vest", "fr") == "Gilet"
+    assert localized_label("gloves", "fr") == "Gants"
+    assert localized_label("boots", "fr") == "Chaussures"
+    assert localized_label("goggles", "fr") == "Lunettes"
+    assert localized_label("no_goggles", "fr") == "Sans lunettes"
+    assert localized_label("boots", "en") == "Boots"
+    assert localized_compliance(Compliance.NON_COMPLIANT, "fr") == "Non conforme"
+    assert localized_compliance(Compliance.NON_COMPLIANT, "en") == "Non-compliant"
+
+    # Verify Pillow bilingual annotation renders cleanly for both FR and EN
+    frame = np.full((320, 480, 3), 200, dtype=np.uint8)
+    result = FrameResult(detections=detections, people=people, events=[], latency_ms=10.0, device="cpu")
+    out_fr = annotate(frame, result, 0.5, language="fr", class_thresholds=tuned)
+    out_en = annotate(frame, result, 0.5, language="en", class_thresholds=tuned)
+    assert out_fr.shape == frame.shape
+    assert out_en.shape == frame.shape
+    assert not np.array_equal(out_fr, out_en)
+
+
+

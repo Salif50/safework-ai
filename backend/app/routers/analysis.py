@@ -79,6 +79,8 @@ def start_session(
     frame_skip=1,
     blur_faces: bool | None = None,
     forklift_alerts: bool | None = None,
+    language: Literal["fr", "en"] = "fr",
+    augment: bool = False,
     allow_queue: bool = False,
 ):
     with LOCK:
@@ -100,6 +102,8 @@ def start_session(
             "annotation": annotation,
             "imgsz": imgsz,
             "frame_skip": frame_skip,
+            "language": language,
+            "augment": augment,
         }
         if threshold is not None:
             rules["threshold"] = threshold
@@ -133,6 +137,8 @@ def upload_media(
     frame_skip: int = 1,
     annotation: dict | None = None,
     blur_faces: bool | None = None,
+    language: Literal["fr", "en"] = "fr",
+    augment: bool = False,
     allow_queue: bool = False,
 ):
     require_model()
@@ -187,6 +193,8 @@ def upload_media(
             frame_skip=frame_skip,
             annotation=annotation,
             blur_faces=blur_faces,
+            language=language,
+            augment=augment,
             allow_queue=allow_queue,
         )
     except Exception:
@@ -207,8 +215,10 @@ def record_for(db, identifier):
 def image(
     file: Annotated[UploadFile, File()],
     threshold: Annotated[float | None, Form(ge=0.15, le=1)] = None,
-    imgsz: Annotated[int, Form(ge=320, le=960)] = 640,
+    imgsz: Annotated[int, Form(ge=320, le=960)] = 800,
     blur_faces: Annotated[bool | None, Form()] = None,
+    augment: Annotated[bool, Form()] = True,
+    language: Annotated[Literal["fr", "en"], Form()] = "fr",
     annotation: Annotated[str | None, Form()] = None,
 ):
     if imgsz not in {320, 480, 640, 800, 960}:
@@ -219,6 +229,8 @@ def image(
         threshold=threshold,
         imgsz=imgsz,
         blur_faces=blur_faces,
+        language=language,
+        augment=augment,
         annotation=_parse_annotation_override(annotation),
     )
 
@@ -227,8 +239,10 @@ def image(
 def image_batch(
     files: Annotated[list[UploadFile], File()],
     threshold: Annotated[float | None, Form(ge=0.15, le=1)] = None,
-    imgsz: Annotated[int, Form(ge=320, le=960)] = 640,
+    imgsz: Annotated[int, Form(ge=320, le=960)] = 800,
     blur_faces: Annotated[bool | None, Form()] = None,
+    augment: Annotated[bool, Form()] = True,
+    language: Annotated[Literal["fr", "en"], Form()] = "fr",
     annotation: Annotated[str | None, Form()] = None,
 ):
     if imgsz not in {320, 480, 640, 800, 960}:
@@ -246,6 +260,8 @@ def image_batch(
             threshold=threshold,
             imgsz=imgsz,
             blur_faces=blur_faces,
+            language=language,
+            augment=augment,
             annotation=parsed_ann,
             allow_queue=True,
         )
@@ -261,6 +277,7 @@ def video(
     imgsz: Annotated[int, Form(ge=320, le=960)] = 640,
     frame_skip: Annotated[int, Form(ge=1, le=10)] = 1,
     blur_faces: Annotated[bool | None, Form()] = None,
+    language: Annotated[Literal["fr", "en"], Form()] = "fr",
     annotation: Annotated[str | None, Form()] = None,
 ):
     if imgsz not in {320, 480, 640, 800, 960}:
@@ -272,6 +289,7 @@ def video(
         imgsz=imgsz,
         frame_skip=frame_skip,
         blur_faces=blur_faces,
+        language=language,
         annotation=_parse_annotation_override(annotation),
     )
 
@@ -297,6 +315,7 @@ def live(data: Camera):
                 frame_skip=data.frame_skip,
                 blur_faces=data.blur_faces,
                 forklift_alerts=data.forklift_alerts,
+                language=data.language,
                 annotation=data.annotation.model_dump(),
             )
         label = (data.name.strip() if data.name else "") or f"Camera {data.camera}"
@@ -311,6 +330,7 @@ def live(data: Camera):
             frame_skip=data.frame_skip,
             blur_faces=data.blur_faces,
             forklift_alerts=data.forklift_alerts,
+            language=data.language,
             annotation=data.annotation.model_dump(),
         )
     except Exception:

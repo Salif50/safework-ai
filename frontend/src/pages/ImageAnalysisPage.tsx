@@ -7,6 +7,7 @@ import {
   BeforeAfterSlider,
   Message,
   PeopleList,
+  PpeColorLegend,
   StatusBadge,
 } from "../components/Common";
 import type {
@@ -27,8 +28,9 @@ export function ImageAnalysisPage({
   const [url, setUrl] = useState<string>();
   const [id, setId] = useState("");
   const [batchIds, setBatchIds] = useState<{ id: string; name: string }[]>([]);
-  const [threshold, setThreshold] = useState(0.5);
-  const [imgsz, setImgsz] = useState<320 | 480 | 640 | 800 | 960>(640);
+  const [threshold, setThreshold] = useState(0.45);
+  const [imgsz, setImgsz] = useState<320 | 480 | 640 | 800 | 960>(800);
+  const [highPrecision, setHighPrecision] = useState(true);
   const [blurFaces, setBlurFaces] = useState(false);
   const [viewMode, setViewMode] = useState<"side" | "slider">("side");
   const [zoomSrc, setZoomSrc] = useState<string | null>(null);
@@ -89,12 +91,15 @@ export function ImageAnalysisPage({
         );
       }
       const annPayload = { ...annotation, blur_faces: blurFaces };
+      const activeLang = language === "en" ? "en" : "fr";
       if (files.length === 1) {
         const body = new FormData();
         body.set("file", files[0]);
         body.set("threshold", String(threshold));
         body.set("imgsz", String(imgsz));
         body.set("blur_faces", String(blurFaces));
+        body.set("augment", String(highPrecision));
+        body.set("language", activeLang);
         body.set("annotation", JSON.stringify(annPayload));
         const res = await request<{ id: string }>("/analysis/images", {
           method: "POST",
@@ -109,6 +114,8 @@ export function ImageAnalysisPage({
       body.set("threshold", String(threshold));
       body.set("imgsz", String(imgsz));
       body.set("blur_faces", String(blurFaces));
+      body.set("augment", String(highPrecision));
+      body.set("language", activeLang);
       body.set("annotation", JSON.stringify(annPayload));
       const res = await request<BatchImageResponse>("/analysis/images/batch", {
         method: "POST",
@@ -253,6 +260,18 @@ export function ImageAnalysisPage({
                 </option>
               ))}
             </select>
+          </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={highPrecision}
+              disabled={active}
+              onChange={(e) => setHighPrecision(e.target.checked)}
+            />
+            {t(
+              "Haute précision multi-échelle (Casque, Gilet, Gants, Chaussures, Lunettes)",
+              "High-precision multi-scale TTA (Helmet, Vest, Gloves, Boots, Goggles)",
+            )}
           </label>
           <label className="check">
             <input
@@ -413,6 +432,10 @@ export function ImageAnalysisPage({
 
       {done && (
         <>
+          <section className="panel">
+            <PpeColorLegend counts={output?.equipment_counts} t={t} />
+          </section>
+
           <div className="metrics compact-metrics">
             <article className="panel metric">
               <span>{t("Personnes détectées", "People detected")}</span>

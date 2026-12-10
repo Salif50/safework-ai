@@ -85,6 +85,7 @@ class Camera(BaseModel):
     frame_skip: int = Field(default=1, ge=1, le=10)
     blur_faces: bool | None = None
     forklift_alerts: bool | None = None
+    language: Literal["fr", "en"] = "fr"
     annotation: AnnotationOptions = Field(default_factory=AnnotationOptions)
 
 

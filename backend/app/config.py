@@ -47,14 +47,21 @@ TYPES = {
 
 DEFAULT_RULES = {
     "required": ["helmet", "vest"],
-    "threshold": 0.5,
+    "threshold": 0.45,
     "confirmation_seconds": 3,
     "cooldown_seconds": 10,
     "severity": dict(worker.DEFAULT_SEVERITY),
     "blur_faces": False,
     "forklift_alerts": True,
     "forklift_proximity_ratio": 0.35,
-    "class_thresholds": {},
+    "class_thresholds": {
+        "gloves": 0.30,
+        "no_gloves": 0.32,
+        "boots": 0.30,
+        "no_boots": 0.32,
+        "goggles": 0.28,
+        "no_goggles": 0.30,
+    },
     "zones": [],
 }
 

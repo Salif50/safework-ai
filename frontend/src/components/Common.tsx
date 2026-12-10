@@ -52,13 +52,59 @@ export function StatusBadge({
   return <span className={`badge ${tone}`}>{label}</span>;
 }
 
+export const PPE_COLOR_MAP: Record<string, string> = {
+  helmet: "#0ea5e9",
+  vest: "#16a34a",
+  gloves: "#9333ea",
+  boots: "#d97706",
+  goggles: "#0d9488",
+  forklift: "#ea580c",
+  absent: "#dc2626",
+};
+
+const CORE_PPE_ORDER = ["helmet", "vest", "gloves", "boots", "goggles"] as const;
+
+export function PpeColorLegend({
+  counts,
+  t,
+}: {
+  counts?: Record<string, number>;
+  t: Translate;
+}) {
+  return (
+    <div className="ppe-legend" aria-label={t("Légende des couleurs EPI", "PPE color legend")}>
+      {CORE_PPE_ORDER.map((eq) => {
+        const count = counts?.[eq];
+        return (
+          <span className="ppe-chip" key={eq}>
+            <span
+              className="ppe-dot"
+              style={{ backgroundColor: PPE_COLOR_MAP[eq] }}
+            />
+            {equipmentLabel(eq, t)}
+            {count != null && count > 0 ? <b>{count}</b> : null}
+          </span>
+        );
+      })}
+      <span className="ppe-chip">
+        <span
+          className="ppe-dot"
+          style={{ backgroundColor: PPE_COLOR_MAP.absent }}
+        />
+        {t("Absent / Alerte", "Missing / Alert")}
+      </span>
+    </div>
+  );
+}
+
 function summarizePersonSentence(person: Person, t: Translate): string {
+  const combined = { ...(person.observed ?? {}), ...person.equipment };
   const missing = Object.entries(person.equipment)
     .filter(([, v]) => v.state === "ABSENT")
     .map(([k]) => equipmentLabel(k, t));
-  const worn = Object.entries(person.equipment)
-    .filter(([, v]) => v.state === "PRESENT")
-    .map(([k]) => equipmentLabel(k, t));
+  const worn = CORE_PPE_ORDER.filter(
+    (eq) => combined[eq]?.state === "PRESENT",
+  ).map((k) => equipmentLabel(k, t));
   const unseen = Object.entries(person.equipment)
     .filter(([, v]) => v.state === "NOT_VISIBLE" || v.state === "UNCERTAIN")
     .map(([k]) => equipmentLabel(k, t));
@@ -71,14 +117,14 @@ function summarizePersonSentence(person: Person, t: Translate): string {
   }
   if (unseen.length > 0) {
     return t(
-      `Non visible / incertain : ${unseen.join(", ")}${worn.length ? ` · Porté(s) : ${worn.join(", ")}` : ""}.`,
-      `Not visible / uncertain: ${unseen.join(", ")}${worn.length ? ` · Worn: ${worn.join(", ")}` : ""}.`,
+      `Non visible / incertain : ${unseen.join(", ")}${worn.length ? ` · Identifié(s) : ${worn.join(", ")}` : ""}.`,
+      `Not visible / uncertain: ${unseen.join(", ")}${worn.length ? ` · Identified: ${worn.join(", ")}` : ""}.`,
     );
   }
   if (worn.length > 0) {
     return t(
-      `Tous les EPI requis sont portés : ${worn.join(", ")}.`,
-      `All required PPE worn: ${worn.join(", ")}.`,
+      `Équipements identifiés et conformes : ${worn.join(", ")}.`,
+      `Identified & compliant PPE: ${worn.join(", ")}.`,
     );
   }
   return t("Aucune règle EPI active.", "No active PPE rule.");
@@ -100,37 +146,65 @@ export function PeopleList({
   }
   return (
     <div className="people-list">
-      {people.map((person, index) => (
-        <div className="row person-row" key={person.person.track_id ?? index}>
-          <div>
-            <div className="toolbar">
-              <strong>
-                {person.person.track_id != null
-                  ? `${t("Travailleur", "Worker")} #${person.person.track_id}`
-                  : `${t("Personne", "Person")} ${index + 1}`}
-              </strong>
-              <StatusBadge status={person.state} t={t} />
-              <small>{Math.round(person.person.confidence * 100)}%</small>
-            </div>
-            <small className="block muted">
-              {summarizePersonSentence(person, t)}
-            </small>
-            <div className="equip-tags">
-              {Object.entries(person.equipment).map(([key, value]) => (
-                <span
-                  key={key}
-                  className={`equip-tag ${value.state.toLowerCase()}`}
-                >
-                  {equipmentLabel(key, t)}: {equipmentStateLabel(value.state, t)}
-                  {value.confidence != null
-                    ? ` (${Math.round(value.confidence * 100)}%)`
-                    : ""}
-                </span>
-              ))}
+      {people.map((person, index) => {
+        const merged: [string, { state: string; confidence: number | null }, boolean][] = [];
+        const seen = new Set<string>();
+        for (const [key, value] of Object.entries(person.equipment)) {
+          merged.push([key, value, true]);
+          seen.add(key);
+        }
+        for (const [key, value] of Object.entries(person.observed ?? {})) {
+          if (!seen.has(key)) {
+            merged.push([key, value, false]);
+            seen.add(key);
+          }
+        }
+        return (
+          <div className="row person-row" key={person.person.track_id ?? index}>
+            <div>
+              <div className="toolbar">
+                <strong>
+                  {person.person.track_id != null
+                    ? `${t("Travailleur", "Worker")} #${person.person.track_id}`
+                    : `${t("Travailleur", "Worker")} #${index + 1}`}
+                </strong>
+                <StatusBadge status={person.state} t={t} />
+                <small>{Math.round(person.person.confidence * 100)}%</small>
+              </div>
+              <small className="block muted">
+                {summarizePersonSentence(person, t)}
+              </small>
+              <div className="equip-tags">
+                {merged.map(([key, value, isRequired]) => (
+                  <span
+                    key={key}
+                    className={`equip-tag ${value.state.toLowerCase()}`}
+                    title={
+                      isRequired
+                        ? t("Requis par la règle active", "Required by active rule")
+                        : t("Identifié automatiquement", "Automatically detected")
+                    }
+                  >
+                    <span
+                      className="ppe-dot"
+                      style={{
+                        backgroundColor:
+                          value.state === "ABSENT"
+                            ? PPE_COLOR_MAP.absent
+                            : (PPE_COLOR_MAP[key] ?? "#64748b"),
+                      }}
+                    />
+                    {equipmentLabel(key, t)}: {equipmentStateLabel(value.state, t)}
+                    {value.confidence != null
+                      ? ` (${Math.round(value.confidence * 100)}%)`
+                      : ""}
+                  </span>
+                ))}
+              </div>
             </div>
           </div>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

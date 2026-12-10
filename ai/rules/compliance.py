@@ -1,7 +1,7 @@
 """Associate visible protective equipment with individual detections and spatial hazards."""
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 
 
@@ -19,14 +19,48 @@ class Compliance(StrEnum):
     PENDING = "PENDING"
 
 
-REGIONS = {
-    "helmet": (0.05, -0.12, 0.95, 0.28),
-    "goggles": (0.12, 0, 0.88, 0.30),
-    "vest": (0.05, 0.15, 0.95, 0.67),
-    "gloves": (-0.10, 0.26, 1.10, 0.86),
-    "boots": (-0.08, 0.72, 1.08, 1.12),
+CORE_PPE: tuple[str, ...] = ("helmet", "vest", "gloves", "boots", "goggles")
+
+# Calibrated per-class defaults for small-object PPE recall without sacrificing precision.
+DEFAULT_CLASS_THRESHOLDS: dict[str, float] = {
+    "person": 0.40,
+    "helmet": 0.40,
+    "no_helmet": 0.40,
+    "vest": 0.40,
+    "no_vest": 0.40,
+    "gloves": 0.30,
+    "no_gloves": 0.32,
+    "boots": 0.30,
+    "no_boots": 0.32,
+    "goggles": 0.28,
+    "no_goggles": 0.30,
+    "forklift": 0.40,
 }
-ALIASES = {"no_goggle": "no_goggles"}
+
+REGIONS = {
+    "helmet": (-0.04, -0.15, 1.04, 0.32),
+    "goggles": (0.04, -0.04, 0.96, 0.34),
+    "vest": (-0.04, 0.12, 1.04, 0.74),
+    "gloves": (-0.22, 0.20, 1.22, 0.94),
+    "boots": (-0.15, 0.66, 1.15, 1.16),
+}
+MIN_COVERAGE = {
+    "helmet": 0.55,
+    "goggles": 0.50,
+    "vest": 0.55,
+    "gloves": 0.42,
+    "boots": 0.45,
+}
+ALIASES = {
+    "no_goggle": "no_goggles",
+    "goggle": "goggles",
+    "glove": "gloves",
+    "boot": "boots",
+    "hardhat": "helmet",
+    "no_hardhat": "no_helmet",
+    "safety_vest": "vest",
+    "no_safety_vest": "no_vest",
+}
 
 
 @dataclass(frozen=True)
@@ -104,6 +138,7 @@ class Assessment:
     person: Detection
     equipment: dict[str, Evidence]
     state: Compliance
+    observed: dict[str, Evidence] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -206,7 +241,7 @@ def _person_in_zone(
     ) or point_in_polygon(cx / frame_width, cy / frame_height, zone.polygon)
 
 
-def _threshold_for(
+def threshold_for(
     label: str, default: float, class_thresholds: dict[str, float] | None
 ) -> float:
     if not class_thresholds:
@@ -218,6 +253,12 @@ def _threshold_for(
     if stripped in class_thresholds:
         return float(class_thresholds[stripped])
     return default
+
+
+def _threshold_for(
+    label: str, default: float, class_thresholds: dict[str, float] | None
+) -> float:
+    return threshold_for(label, default, class_thresholds)
 
 
 def assess(
@@ -256,9 +297,10 @@ def assess(
         norm = normalize(item.label)
         present = not norm.startswith("no_")
         equipment = norm.removeprefix("no_")
-        if equipment not in all_required or equipment not in REGIONS:
+        if equipment not in REGIONS:
             continue
         item_threshold = _threshold_for(norm, threshold, class_thresholds)
+        min_cov = MIN_COVERAGE.get(equipment, 0.55)
         candidates = sorted(
             (
                 (
@@ -270,7 +312,7 @@ def assess(
             reverse=True,
         )
         plausible = [
-            (coverage, index) for coverage, index in candidates if coverage >= 0.65
+            (coverage, index) for coverage, index in candidates if coverage >= min_cov
         ]
         if not plausible:
             continue
@@ -300,13 +342,31 @@ def assess(
                 )
             else:
                 states[equipment] = Evidence(EquipmentState.NOT_VISIBLE)
+
+        # Also capture all 5 core PPE elements visibly identified on this worker
+        observed_all: dict[str, Evidence] = {}
+        for equipment in CORE_PPE:
+            obs = evidence.get((index, equipment), {})
+            if not obs:
+                continue
+            positive = obs.get(EquipmentState.PRESENT)
+            negative = obs.get(EquipmentState.ABSENT)
+            if positive is not None and negative is None:
+                observed_all[equipment] = Evidence(EquipmentState.PRESENT, positive)
+            elif negative is not None and len(obs) == 1:
+                observed_all[equipment] = Evidence(EquipmentState.ABSENT, negative)
+            else:
+                observed_all[equipment] = Evidence(
+                    EquipmentState.UNCERTAIN, max(obs.values())
+                )
+
         statuses = {value.state for value in states.values()}
         state = Compliance.UNKNOWN
         if EquipmentState.ABSENT in statuses:
             state = Compliance.NON_COMPLIANT
         elif statuses <= {EquipmentState.PRESENT}:
             state = Compliance.COMPLIANT
-        assessments.append(Assessment(person, states, state))
+        assessments.append(Assessment(person, states, state, observed=observed_all))
     return assessments
 
 

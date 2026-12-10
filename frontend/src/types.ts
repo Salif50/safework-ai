@@ -42,6 +42,7 @@ export type Person = {
     box: { x1: number; y1: number; x2: number; y2: number };
   };
   equipment: Record<string, { state: string; confidence: number | null }>;
+  observed?: Record<string, { state: string; confidence: number | null }>;
 };
 
 export type Result = {

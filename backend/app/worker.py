@@ -19,7 +19,7 @@ import yaml
 from fastapi.encoders import jsonable_encoder
 
 from ai.inference.detector import Detector, annotate
-from ai.rules.compliance import EquipmentState
+from ai.rules.compliance import EquipmentState, threshold_for
 from ai.training.publish import DIRECTORY, MANIFEST_NAME, WEIGHTS_NAME, checksum
 from backend.app.database import (
     Analysis,
@@ -619,6 +619,8 @@ def process(job: Job, input_source, rules: dict):
     zones = rules.get("zones") or None
     forklift_alerts = bool(rules.get("forklift_alerts", True))
     forklift_proximity_ratio = float(rules.get("forklift_proximity_ratio", 0.35) or 0.35)
+    language = "en" if str(rules.get("language", "fr")).lower().startswith("en") else "fr"
+    augment = bool(rules.get("augment", False)) and job.source == "image"
     blur_faces = bool(
         rules.get("blur_faces", False)
         or (rules.get("annotation") or {}).get("blur_faces", False)
@@ -693,6 +695,7 @@ def process(job: Job, input_source, rules: dict):
                     zones=zones,
                     forklift_alerts=forklift_alerts,
                     forklift_proximity_ratio=forklift_proximity_ratio,
+                    augment=augment,
                 )
                 last_prediction = prediction
             else:
@@ -713,6 +716,8 @@ def process(job: Job, input_source, rules: dict):
                 rules.get("annotation"),
                 zones=zones,
                 blur_faces=blur_faces,
+                language=language,
+                class_thresholds=class_thresholds,
             )
             frame_events = []
             if should_infer and job.source == "image":
@@ -769,7 +774,9 @@ def process(job: Job, input_source, rules: dict):
             equipment_counts = Counter(
                 det.label
                 for det in prediction.detections
-                if det.confidence >= rules["threshold"] and det.label != "person"
+                if det.label != "person"
+                and det.confidence
+                >= threshold_for(det.label, rules["threshold"], class_thresholds)
             )
             result = {
                 "frames": index,
