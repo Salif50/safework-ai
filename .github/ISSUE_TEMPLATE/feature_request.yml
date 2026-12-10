@@ -1,0 +1,28 @@
+name: Proposition de fonctionnalité / Feature Request
+description: Proposer une nouvelle fonctionnalité ou amélioration pour SafeWork AI
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Besoin métier / problème à résoudre
+      description: Quel problème terrain ou technique cette fonctionnalité résout-elle ?
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Solution proposée
+      description: Décrivez la solution envisagée (API, UI, règles IA, performances).
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: constraints
+    attributes:
+      label: Compatibilité avec les principes SafeWork AI
+      options:
+        - label: Compatible avec l’exécution 100 % locale (aucune API cloud obligatoire)
+        - label: Respecte la confidentialité (aucune reconnaissance faciale / biométrique)

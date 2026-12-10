@@ -60,37 +60,48 @@
 
 ## 2. Architecture du monorepo
 
+Voir aussi [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) pour le guide collaborateur complet et le flux de données détaillé.
+
 ```text
 safeworkia/
+├── .github/                    # CI GitHub Actions + templates Issues & Pull Requests
 ├── .ia/                        # Spécifications, audit, décisions, tâches et journal vérifié
 ├── ai/                         # Moteur IA & Computer Vision (autonome)
 │   ├── configs/                # training.yaml, inference.yaml, compliance.yaml
-│   ├── datasets/               # prepare.py (validation, splits anti-fuite), explore.py (EDA)
-│   ├── inference/              # detector.py (YOLO26 + ByteTrack + annotations)
+│   ├── datasets/               # prepare.py, explore.py, active_learning.py (export YOLO ZIP)
+│   ├── inference/              # detector.py (YOLO26 + ByteTrack + floutage RGPD + annotations)
 │   ├── notebooks/              # Notebooks Jupyter d’analyse, entraînement et évaluation
-│   ├── rules/                  # compliance.py (association spatiale), temporal_filter.py
+│   ├── rules/                  # compliance.py (EPI, seuils/classe, ROI, forklift), temporal_filter.py
 │   └── training/               # train.py, evaluate.py, publish.py, benchmark.py, export.py, runtime.py
-├── backend/                    # API FastAPI + Worker + PostgreSQL / Alembic
+├── backend/                    # API FastAPI modulaire + Worker + PostgreSQL / Alembic
 │   ├── app/
+│   │   ├── main.py             # Point d’entrée FastAPI (lifespan, middleware, montage routers)
+│   │   ├── config.py           # Constantes, profils prédéfinis, accesseurs dynamiques
+│   │   ├── schemas.py          # Schémas Pydantic v2 & validation flux RTSP/IP
 │   │   ├── database.py         # Modèles SQLAlchemy 2 (analyses, incidents, notifications, profiles, jobs)
-│   │   ├── worker.py           # Exécution asynchrone, caméra bornée, FFmpeg H.264, training runner
-│   │   └── main.py             # API REST /api/v1, WebSocket, rapports PDF/CSV/JSON, sécurité
+│   │   ├── worker.py           # Exécution asynchrone, caméra bornée USB/RTSP, FFmpeg H.264, training
+│   │   └── routers/            # Routes découpées par domaine (system, rules, models, analysis, incidents)
 │   └── migrations/             # Migrations Alembic versionnées (0001, 0002)
 ├── frontend/                   # Application web React 19 + TypeScript strict + Vite
 │   ├── public/shield.svg       # Logo SVG SafeWork AI
 │   └── src/
 │       ├── api.ts, types.ts    # Client API typé, helpers de formatage et audio
 │       ├── components/         # Charts.tsx (SVG), Common.tsx (badges, comparateur avant/après)
-│       ├── pages/              # 9 pages (Overview, Live, Video, Image, Incidents, Analytics, ModelLab, Rules, Settings)
+│       ├── pages/              # 10 pages (Overview, Live, Video, Image/Batch, History, Incidents, Analytics, ModelLab, Rules, Settings)
 │       ├── main.tsx            # Shell applicatif, sidebar, centre de notifications, toasts, routeur
 │       └── style.css           # Design system émeraude/ardoise (clair/sombre/système)
+├── docs/                       # ARCHITECTURE.md (guide technique collaborateur)
 ├── scripts/                    # services.py (make dev/stop), retention.py, verify_media.py
 ├── tests/                      # test_compliance.py, test_dataset.py, test_api.py
 ├── docker-compose.yml          # PostgreSQL 16 (port local 55434)
-├── Makefile                    # Commandes d’automatisation
+├── pyproject.toml              # Configuration centralisée Pytest & Ruff
+├── .editorconfig               # Conventions multi-éditeurs
+├── Makefile                    # Commandes unifiées (`make help`, `make check`, `make dev`)
 ├── requirements.txt            # Dépendances Python
 ├── .env.example                # Exemple de configuration locale
 ├── LICENSE                     # Licence MIT
+├── SECURITY.md                 # Modèle de sécurité local-first & divulgation responsable
+├── CODE_OF_CONDUCT.md          # Code de conduite collaborateurs
 ├── CONTRIBUTING.md             # Guide de contribution
 └── README.md                   # Ce document
 ```

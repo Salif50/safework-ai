@@ -23,6 +23,11 @@
   - **Active Learning** : module `ai/datasets/active_learning.py` + endpoints `/active-learning/{summary,export,download}` + panneau dédié dans `ModelLabPage.tsx` exportant les incidents revus (`FALSE_POSITIVE`, `RESOLVED`, `ACKNOWLEDGED`) en archive ZIP YOLO prête au ré-entraînement.
   - **Caméras IP / RTSP & DevOps** : support flux `rtsp://` / `http://` avec validation stricte, masquage des identifiants et reconnexion automatique dans `BoundedCameraReader`, mode `--reload` sur `uvicorn` dans `scripts/services.py`, et workflow CI GitHub Actions (`.github/workflows/ci.yml`).
   - **Vérifications réalisées** : `pytest` 36/36 tests OK, `ruff check ai backend tests scripts` 0 erreur, `npm --prefix frontend run build` (`tsc --noEmit && vite build`) 0 erreur.
+- **Organisation & standards collaborateurs** :
+  - Découpage modulaire du backend (`backend/app/main.py` réduit de 2 078 à 103 lignes) en `config.py`, `schemas.py` et 5 routeurs métier (`backend/app/routers/{system,rules,models,analysis,incidents}.py`).
+  - Ajout de `pyproject.toml` (configuration unifiée `pytest` + `ruff`), `.editorconfig`, `docs/ARCHITECTURE.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, templates GitHub (`.github/ISSUE_TEMPLATE/*` + `PULL_REQUEST_TEMPLATE.md`) et commandes `make help` / `make check`.
+  - Vérifié via `make check` : `ruff check` 0 erreur, `pytest` 36/36 OK, `tsc --noEmit && vite build` 0 erreur.
+
 
 
 

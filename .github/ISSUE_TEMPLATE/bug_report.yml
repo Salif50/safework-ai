@@ -1,0 +1,50 @@
+name: Signalement de bug / Bug Report
+description: Signaler un dysfonctionnement reproductible dans SafeWork AI
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Description du problème
+      description: Expliquez clairement le comportement observé et le comportement attendu.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Composant concerné
+      options:
+        - Moteur IA (ai/)
+        - Backend FastAPI / PostgreSQL (backend/)
+        - Interface Frontend React (frontend/)
+        - Entraînement / Dataset / Scripts
+        - Installation / Docker / CI
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Étapes de reproduction
+      placeholder: |
+        1. Lancer `make dev`
+        2. Aller sur ...
+        3. Cliquer sur ...
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environnement (OS, Python, matériel MPS/CUDA/CPU)
+      placeholder: "macOS 15 Apple M3 · Python 3.12 · MPS"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Journaux / captures (optionnel)
+      render: text

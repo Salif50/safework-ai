@@ -1,0 +1,25 @@
+[project]
+name = "safework-ai"
+version = "1.0.0"
+description = "Local industrial PPE detection & workplace safety platform powered by YOLO26, ByteTrack, FastAPI, PostgreSQL & React"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+exclude = [".venv", "frontend", "storage", "experiments", "resources", "datasets"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501", "SIM105", "SIM300"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
