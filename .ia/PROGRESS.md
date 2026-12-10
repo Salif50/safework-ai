@@ -38,6 +38,7 @@
   - **Rendu visuel couleur & bilingue FR/EN directement sur images, vidéos et flux live** (`ai/inference/detector.py`) : remplacement complet des libellés techniques (`person`, `no_goggles`, `NON_COMPLIANT`) par des textes clairs traduits selon la langue choisie (`Casque`, `Gilet`, `Gants`, `Chaussures`, `Lunettes`, `Travailleur #1 · Conforme`, `! Manque : Casque, Gilet`, etc.) rendus en TrueType UTF-8 (Pillow) avec couleurs distinctes par EPI (cyan, vert, violet, ambre, turquoise, rouge), surlignage translucide, évitement automatique des chevauchements d’étiquettes et bandeau HUD récapitulatif en haut de l’image.
   - **Frontend aligné** (`Common.tsx`, `ImageAnalysisPage.tsx`, `VideoAnalysisPage.tsx`, `LiveDetectionPage.tsx`) : composant `PpeColorLegend`, pastilles de couleur synchronisées dans `PeopleList` (incluant `observed`), option TTA multi-échelle et transmission de `language` sur tous les endpoints d’analyse.
   - Vérifié via `make check` : `ruff check` 0 erreur, `pytest` 38/38 OK, `tsc --noEmit && vite build` 0 erreur, et inspection visuelle d’images annotées FR/EN générées sur le dataset Construction-PPE.
+- **Documentation pédagogique complète (`README.md`)** : guide débutant (« comprendre en 2 minutes »), schéma d’architecture en 4 briques, explication pas à pas du fonctionnement de YOLO26n (12 classes + couleurs, 6 étapes du pipeline d’inférence, entraînement par Transfer Learning, Active Learning), métriques réelles `640 px` vs `800 px + TTA`, API complète et glossaire IA sans jargon.
 
 
 
