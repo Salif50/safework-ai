@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Aperture, Bell, Camera, Square, Video } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   api,
   enableAudio,
@@ -67,6 +67,8 @@ export function LiveDetectionPage({
   });
 
   const active = status.data?.status === "RUNNING";
+  const callbacksRef = useRef({ t, pushToast, language });
+  callbacksRef.current = { t, pushToast, language };
 
   useEffect(() => {
     if (!active || !id) return;
@@ -80,6 +82,11 @@ export function LiveDetectionPage({
     function subscribe() {
       socket = new WebSocket(wsUrl);
       socket.onmessage = (event) => {
+        const {
+          t: tr,
+          pushToast: notify,
+          language: lang,
+        } = callbacksRef.current;
         const message = JSON.parse(event.data);
         if (
           (message.type === "INCIDENT_CREATED" ||
@@ -101,40 +108,40 @@ export function LiveDetectionPage({
             ]);
             if (!resolved) {
               playIncidentSound();
-              const label = equipmentLabel(message.data.equipment, t);
+              const label = equipmentLabel(message.data.equipment, tr);
               const spoken =
                 message.data.equipment === "forklift_proximity"
-                  ? t(
+                  ? tr(
                       `Alerte critique ! Proximité dangereuse d’un chariot élévateur sur le travailleur numéro ${message.data.track_id}.`,
                       `Critical alert! Dangerous forklift proximity detected for worker number ${message.data.track_id}.`,
                     )
                   : message.data.equipment === "zone_intrusion"
-                    ? t(
+                    ? tr(
                         `Alerte sécurité ! Intrusion en zone dangereuse détectée pour le travailleur numéro ${message.data.track_id}.`,
                         `Safety alert! Danger zone intrusion detected for worker number ${message.data.track_id}.`,
                       )
-                    : t(
+                    : tr(
                         `Alerte sécurité ! Absence de ${label} détectée sur le travailleur numéro ${message.data.track_id}.`,
                         `Safety alert! Missing ${label} detected on worker number ${message.data.track_id}.`,
                       );
-              speakText(spoken, language);
-              pushToast({
+              speakText(spoken, lang);
+              notify({
                 severity: "CRITICAL",
-                title: t("Violation confirmée", "Confirmed violation"),
+                title: tr("Violation confirmée", "Confirmed violation"),
                 detail: `${label} · #${message.data.track_id}`,
               });
             } else {
-              const label = equipmentLabel(message.data.equipment, t);
+              const label = equipmentLabel(message.data.equipment, tr);
               speakText(
-                t(
+                tr(
                   `Incident résolu : ${label} rétabli pour le travailleur numéro ${message.data.track_id}.`,
                   `Incident resolved: ${label} restored for worker number ${message.data.track_id}.`,
                 ),
-                language,
+                lang,
               );
-              pushToast({
+              notify({
                 severity: "INFO",
-                title: t("Incident résolu", "Incident resolved"),
+                title: tr("Incident résolu", "Incident resolved"),
                 detail: `${label} · #${message.data.track_id}`,
               });
             }
@@ -145,7 +152,7 @@ export function LiveDetectionPage({
           cache.setQueryData<Session>(["session", id], (old) =>
             old ? { ...old, progress: message.data } : old,
           );
-        } else if (message.type === "SESSION_STOPPED") {
+        } else if (message.type === "SESSION_STOPPED" || message.type === "ERROR") {
           closed = true;
           void cache.invalidateQueries({ queryKey: ["session", id] });
           void cache.invalidateQueries({ queryKey: ["notifications"] });
@@ -162,7 +169,7 @@ export function LiveDetectionPage({
       clearTimeout(retry);
       socket?.close();
     };
-  }, [active, cache, id, language, pushToast, t]);
+  }, [active, cache, id]);
 
   const start = useMutation({
     mutationFn: () => {

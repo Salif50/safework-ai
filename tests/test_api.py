@@ -576,4 +576,51 @@ def test_bilingual_session_verdict():
     assert "Helmet" in verdict_en and "Forklift" in verdict_en
 
 
+def test_bounded_camera_reader_survives_macos_warmup_empty_reads(monkeypatch):
+    import numpy as np
+
+    from backend.app import worker
+
+    class FlakyWarmupCapture:
+        def __init__(self):
+            self.calls = 0
+            self.released = False
+
+        def isOpened(self):
+            return True
+
+        def set(self, *_args):
+            return True
+
+        def get(self, *_args):
+            return 30.0
+
+        def read(self):
+            self.calls += 1
+            if self.calls <= 6:
+                return False, None
+            return True, np.zeros((48, 64, 3), dtype=np.uint8)
+
+        def release(self):
+            self.released = True
+
+    fake_cap = FlakyWarmupCapture()
+    monkeypatch.setattr(
+        worker.BoundedCameraReader,
+        "_open",
+        lambda self, cv2, *, force_default_backend=False: fake_cap,
+    )
+    reader = worker.BoundedCameraReader(0, maxsize=2)
+    try:
+        ok, frame = reader.read(timeout=2.0)
+        assert ok is True
+        assert frame is not None and frame.shape == (48, 64, 3)
+        assert reader.fps == 30.0
+        assert reader.error is None
+    finally:
+        reader.release()
+    assert fake_cap.released
+
+
+
 

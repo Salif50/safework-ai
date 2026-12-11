@@ -491,7 +491,7 @@ def persist_hazard_alerts(
 
 
 class BoundedCameraReader:
-    """Dedicated camera/RTSP capture thread backed by a bounded queue with auto-reconnect."""
+    """Dedicated camera/RTSP capture thread backed by a bounded queue with warmup & auto-reconnect."""
 
     def __init__(self, source: int | str, maxsize: int = 2):
         import cv2
@@ -507,8 +507,12 @@ class BoundedCameraReader:
                 else "Caméra indisponible ou autorisation macOS refusée."
             )
             raise ValueError(msg)
+        # Read FPS before starting capture thread to avoid concurrent VideoCapture access.
+        raw_fps = float(self.capture.get(cv2.CAP_PROP_FPS) or 0.0)
+        self.fps = raw_fps if 0 < raw_fps <= 240 else 30.0
         self.queue: queue.Queue = queue.Queue(maxsize=maxsize)
         self.stop_event = Event()
+        self.error: str | None = None
         self.thread = Thread(
             target=self._run,
             name=f"camera-{'rtsp' if self.is_network else source}",
@@ -516,12 +520,16 @@ class BoundedCameraReader:
         )
         self.thread.start()
 
-    def _open(self, cv2):
-        cap = (
-            cv2.VideoCapture(self.source, cv2.CAP_FFMPEG)
-            if self.is_network
-            else cv2.VideoCapture(self.source)
-        )
+    def _open(self, cv2, *, force_default_backend: bool = False):
+        if self.is_network:
+            cap = cv2.VideoCapture(self.source, cv2.CAP_FFMPEG)
+        elif not force_default_backend and sys.platform == "darwin":
+            cap = cv2.VideoCapture(self.source, cv2.CAP_AVFOUNDATION)
+            if not cap.isOpened():
+                cap.release()
+                cap = cv2.VideoCapture(self.source)
+        else:
+            cap = cv2.VideoCapture(self.source)
         try:
             cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         except cv2.error:
@@ -534,19 +542,64 @@ class BoundedCameraReader:
         import cv2
 
         retries = 0
+        warmup_failures = 0
+        transient_failures = 0
+        got_frame = False
+        reopened_local = False
+
         while not self.stop_event.is_set():
             ok, frame = self.capture.read()
-            if not ok:
-                if self.is_network and retries < 5 and not self.stop_event.is_set():
-                    retries += 1
-                    logger.warning("RTSP stream drop; reconnect attempt %d/5", retries)
-                    self.capture.release()
-                    sleep(min(4.0, 0.5 * retries))
-                    self.capture = self._open(cv2)
+            if not ok or frame is None or getattr(frame, "size", 0) == 0:
+                if self.is_network:
+                    if retries < 5 and not self.stop_event.is_set():
+                        retries += 1
+                        logger.warning(
+                            "RTSP stream drop; reconnect attempt %d/5", retries
+                        )
+                        self.capture.release()
+                        sleep(min(4.0, 0.5 * retries))
+                        self.capture = self._open(cv2)
+                        continue
+                    self.error = "Flux RTSP/IP interrompu après 5 tentatives de reconnexion."
+                    self.stop_event.set()
+                    break
+
+                # Local webcam (macOS AVFoundation / Continuity Camera) frequently returns
+                # empty reads during sensor warmup (0.2s–3s) or transient drops.
+                if not got_frame:
+                    warmup_failures += 1
+                    if warmup_failures == 45 and not reopened_local:
+                        reopened_local = True
+                        logger.warning(
+                            "Camera %s returned no frames during warmup; reopening capture",
+                            self.source,
+                        )
+                        self.capture.release()
+                        sleep(0.25)
+                        self.capture = self._open(cv2, force_default_backend=True)
+                        continue
+                    if warmup_failures < 90:
+                        sleep(0.05)
+                        continue
+                    self.error = (
+                        "La caméra s’est ouverte mais n’envoie aucune image "
+                        "(vérifiez qu’aucune autre application ne l’utilise ou essayez un autre périphérique)."
+                    )
+                    self.stop_event.set()
+                    break
+
+                transient_failures += 1
+                if transient_failures < 20:
+                    sleep(0.05)
                     continue
+                self.error = "Flux caméra interrompu de manière inattendue."
                 self.stop_event.set()
                 break
+
+            got_frame = True
             retries = 0
+            warmup_failures = 0
+            transient_failures = 0
             if self.queue.full():
                 try:
                     self.queue.get_nowait()
@@ -638,7 +691,7 @@ def process(job: Job, input_source, rules: dict):
             cam_src = input_source if isinstance(input_source, str) else int(input_source)
             camera_reader = BoundedCameraReader(cam_src, maxsize=2)
             tracker = active_detector.tracked(rules["confirmation_seconds"])
-            fps = camera_reader.capture.get(cv2.CAP_PROP_FPS) or 30.0
+            fps = camera_reader.fps
             total = None
         else:
             capture = cv2.VideoCapture(str(input_source))
@@ -831,8 +884,13 @@ def process(job: Job, input_source, rules: dict):
         elif result:
             status = "COMPLETED"
         else:
-            result = {"error": "Aucune image décodable."}
-            job.error = result["error"]
+            err_msg = (
+                camera_reader.error
+                if camera_reader is not None and camera_reader.error
+                else "Aucune image décodable."
+            )
+            result = {"error": err_msg}
+            job.error = err_msg
     except ValueError as error:
         result = {"error": str(error)}
         job.error = str(error)
