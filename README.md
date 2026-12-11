@@ -93,7 +93,7 @@ SafeWork AI est organisé en **4 grandes briques indépendantes**, comme une cui
 - **Le Moteur IA (`ai/`)** est 100 % autonome : il peut être testé, entraîné et évalué en ligne de commande sans même démarrer le site web.
 - **PostgreSQL 16** tourne dans un conteneur Docker isolé (`127.0.0.1:55434`), tandis que Python/PyTorch tourne **nativement sur votre ordinateur** afin d’exploiter directement votre GPU (Apple Silicon **MPS** ou NVIDIA **CUDA**).
 
-Pour le détail technique destiné aux développeurs, voir [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Pour le détail technique complet (stack détaillée, algorithmes internes, schéma PostgreSQL et processus de mise en place de A à Z), consultez **[DOC.md](DOC.md)** et [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ---
 

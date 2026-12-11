@@ -39,6 +39,7 @@
   - **Frontend aligné** (`Common.tsx`, `ImageAnalysisPage.tsx`, `VideoAnalysisPage.tsx`, `LiveDetectionPage.tsx`) : composant `PpeColorLegend`, pastilles de couleur synchronisées dans `PeopleList` (incluant `observed`), option TTA multi-échelle et transmission de `language` sur tous les endpoints d’analyse.
   - Vérifié via `make check` : `ruff check` 0 erreur, `pytest` 38/38 OK, `tsc --noEmit && vite build` 0 erreur, et inspection visuelle d’images annotées FR/EN générées sur le dataset Construction-PPE.
 - **Documentation pédagogique complète (`README.md`)** : guide débutant (« comprendre en 2 minutes »), schéma d’architecture en 4 briques, explication pas à pas du fonctionnement de YOLO26n (12 classes + couleurs, 6 étapes du pipeline d’inférence, entraînement par Transfer Learning, Active Learning), métriques réelles `640 px` vs `800 px + TTA`, API complète et glossaire IA sans jargon.
+- **Documentation technique d’ingénierie (`DOC.md`)** : référence technique complète détaillant la stack exacte (versions et justifications), les algorithmes internes (`Detector`, `assess`, `TemporalFilter`, dangers spatiaux, RGPD, rendu Pillow anti-collision), l’architecture modulaire FastAPI/Worker/PostgreSQL 16/React 19, et le processus chronologique complet de mise en place en 6 phases (audit dataset → entraînement MPS → moteur HSE → backend → frontend → QA/CI).
 
 
 
